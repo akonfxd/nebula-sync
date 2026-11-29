@@ -17,7 +17,10 @@ import (
 func openTestStore(t *testing.T, path, key string) *Store {
 	t.Helper()
 
-	store, err := Open(t.Context(), &config.Store{Path: path, EncryptionKey: key, PasswordCost: MinPasswordCost})
+	conf := &config.Store{Path: path, EncryptionKey: key, PasswordCost: MinPasswordCost}
+	usePostgres(t, conf)
+
+	store, err := Open(t.Context(), conf)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		require.NoError(t, store.Close())
@@ -77,7 +80,7 @@ func seedConfig() *config.Config {
 func latestMigrationVersion(t *testing.T) int {
 	t.Helper()
 
-	names, err := migrationNames()
+	names, err := migrationNames(sqliteDialect)
 	require.NoError(t, err)
 	require.NotEmpty(t, names)
 
@@ -299,14 +302,11 @@ func addProfile(t *testing.T, store *Store, name string, sections map[string]str
 
 	ctx := t.Context()
 
-	result, err := store.db.ExecContext(ctx,
-		`INSERT INTO profile (name, full_sync, run_gravity, created_at, updated_at) VALUES (?, 0, 0, '', '')`, name)
+	id, err := insertID(ctx, store.db,
+		`INSERT INTO profile (name, full_sync, run_gravity, created_at, updated_at) VALUES (?, FALSE, FALSE, '', '')`, name)
 	require.NoError(t, err)
 
-	id, err := result.LastInsertId()
-	require.NoError(t, err)
-
-	_, err = store.db.ExecContext(ctx, `INSERT INTO profile_gravity (profile_id, adlist) VALUES (?, 1)`, id)
+	_, err = store.db.ExecContext(ctx, `INSERT INTO profile_gravity (profile_id, adlist) VALUES (?, TRUE)`, id)
 	require.NoError(t, err)
 
 	for section, key := range sections {
@@ -316,7 +316,7 @@ func addProfile(t *testing.T, store *Store, name string, sections map[string]str
 		}
 
 		_, err = store.db.ExecContext(ctx,
-			`INSERT INTO profile_section (profile_id, section, enabled, filter_type) VALUES (?, ?, 1, ?)`,
+			`INSERT INTO profile_section (profile_id, section, enabled, filter_type) VALUES (?, ?, TRUE, ?)`,
 			id, section, filterType)
 		require.NoError(t, err)
 

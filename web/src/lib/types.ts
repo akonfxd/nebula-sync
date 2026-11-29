@@ -9,6 +9,51 @@ export interface Info {
   version: string;
   initialized: boolean;
   authenticated: boolean;
+  /** True while the server runs the first-start wizard instead of the console. */
+  setup: boolean;
+}
+
+export type DatabaseDriver = 'sqlite' | 'postgres';
+
+export interface SetupDatabase {
+  driver: DatabaseDriver;
+  path: string;
+  url: string;
+}
+
+export interface SetupDefaults {
+  version: string;
+  database: SetupDatabase;
+  databaseFromEnv: boolean;
+  keyFromEnv: boolean;
+  generatedKey: string;
+  adminFromEnv: boolean;
+  passwordMinLength: number;
+  bootstrapPath: string;
+}
+
+export interface SetupDatabaseReport {
+  existing: boolean;
+  users: number;
+  instances: number;
+}
+
+export interface SetupInstance {
+  name: string;
+  url: string;
+  password: string;
+}
+
+export interface SetupInput {
+  database: SetupDatabase;
+  encryptionKey: string;
+  storeKey: boolean;
+  admin: { username: string; password: string } | null;
+  primary: SetupInstance | null;
+  replicas: SetupInstance[];
+  fullSync: boolean;
+  runGravity: boolean;
+  cron: string;
 }
 
 export interface User {

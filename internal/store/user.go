@@ -74,7 +74,7 @@ const userColumns = `id, username, role, created_at, updated_at, last_login_at`
 func (s *Store) UserCount(ctx context.Context) (int, error) {
 	var count int
 
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user`).Scan(&count); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM "user"`).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count users: %w", err)
 	}
 
@@ -82,7 +82,7 @@ func (s *Store) UserCount(ctx context.Context) (int, error) {
 }
 
 func (s *Store) Users(ctx context.Context) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+userColumns+` FROM user ORDER BY username`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+userColumns+` FROM "user" ORDER BY username`)
 	if err != nil {
 		return nil, fmt.Errorf("read users: %w", err)
 	}
@@ -108,7 +108,7 @@ func (s *Store) Users(ctx context.Context) ([]User, error) {
 }
 
 func (s *Store) User(ctx context.Context, id int64) (*User, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM user WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM "user" WHERE id = ?`, id)
 
 	user, err := scanUser(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -134,19 +134,14 @@ func (s *Store) CreateUser(ctx context.Context, username, password, role string)
 	}
 
 	now := formatTime(nowUTC())
-	query := `INSERT INTO user (username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`
+	query := `INSERT INTO "user" (username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`
 
-	result, err := s.db.ExecContext(ctx, query, name, digest, role, now, now)
+	id, err := insertID(ctx, s.db, query, name, digest, role, now, now)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, ErrUserExists
 		}
 
-		return nil, fmt.Errorf("insert user: %w", err)
-	}
-
-	id, err := result.LastInsertId()
-	if err != nil {
 		return nil, fmt.Errorf("insert user: %w", err)
 	}
 
@@ -175,7 +170,7 @@ func (s *Store) Authenticate(ctx context.Context, username, password string) (*U
 		digest string
 	)
 
-	err := s.db.QueryRowContext(ctx, `SELECT id, password_hash FROM user WHERE username = ?`, name).Scan(&id, &digest)
+	err := s.db.QueryRowContext(ctx, `SELECT id, password_hash FROM "user" WHERE username = ?`, name).Scan(&id, &digest)
 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -190,7 +185,7 @@ func (s *Store) Authenticate(ctx context.Context, username, password string) (*U
 		return nil, ErrInvalidCredentials
 	}
 
-	if _, err := s.db.ExecContext(ctx, `UPDATE user SET last_login_at = ? WHERE id = ?`, formatTime(nowUTC()), id); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE "user" SET last_login_at = ? WHERE id = ?`, formatTime(nowUTC()), id); err != nil {
 		return nil, fmt.Errorf("record login: %w", err)
 	}
 
@@ -203,7 +198,7 @@ func (s *Store) SetPassword(ctx context.Context, id int64, password string) erro
 		return err
 	}
 
-	query := `UPDATE user SET password_hash = ?, updated_at = ? WHERE id = ?`
+	query := `UPDATE "user" SET password_hash = ?, updated_at = ? WHERE id = ?`
 
 	result, err := s.db.ExecContext(ctx, query, digest, formatTime(nowUTC()), id)
 	if err != nil {
@@ -225,7 +220,7 @@ func (s *Store) SetRole(ctx context.Context, id int64, role string) error {
 	}
 
 	result, err := s.db.ExecContext(ctx,
-		`UPDATE user SET role = ?, updated_at = ? WHERE id = ?`, role, formatTime(nowUTC()), id)
+		`UPDATE "user" SET role = ?, updated_at = ? WHERE id = ?`, role, formatTime(nowUTC()), id)
 	if err != nil {
 		return fmt.Errorf("update role: %w", err)
 	}
@@ -238,7 +233,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 		return err
 	}
 
-	result, err := s.db.ExecContext(ctx, `DELETE FROM user WHERE id = ?`, id)
+	result, err := s.db.ExecContext(ctx, `DELETE FROM "user" WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete user: %w", err)
 	}
@@ -249,7 +244,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 func (s *Store) assertNotLastAdmin(ctx context.Context, id int64) error {
 	var others int
 
-	query := `SELECT COUNT(*) FROM user WHERE role = ? AND id <> ?`
+	query := `SELECT COUNT(*) FROM "user" WHERE role = ? AND id <> ?`
 	if err := s.db.QueryRowContext(ctx, query, RoleAdmin, id).Scan(&others); err != nil {
 		return fmt.Errorf("count administrators: %w", err)
 	}
@@ -348,8 +343,4 @@ func expectOneRow(result sql.Result, absent error) error {
 	}
 
 	return nil
-}
-
-func isUniqueViolation(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "unique constraint")
 }

@@ -85,7 +85,7 @@ func (s *Store) Session(ctx context.Context, token string) (*Session, error) {
 func (s *Store) readSession(ctx context.Context, digest string) (*Session, string, error) {
 	query := `SELECT s.created_at, s.expires_at, s.last_seen_at, u.id, u.username, u.role,
 		u.created_at, u.updated_at, u.last_login_at
-		FROM session s JOIN user u ON u.id = s.user_id WHERE s.token_hash = ?`
+		FROM session s JOIN "user" u ON u.id = s.user_id WHERE s.token_hash = ?`
 
 	var (
 		session                    Session

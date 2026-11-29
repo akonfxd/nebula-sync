@@ -125,15 +125,10 @@ func (s *Store) SeedEmpty(ctx context.Context) error {
 	return nil
 }
 
-func insertProfile(ctx context.Context, tx *sql.Tx, profile *config.Profile, now string) (int64, error) {
+func insertProfile(ctx context.Context, tx *transaction, profile *config.Profile, now string) (int64, error) {
 	query := `INSERT INTO profile (name, full_sync, run_gravity, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`
 
-	result, err := tx.ExecContext(ctx, query, profile.Name, profile.FullSync, profile.RunGravity, now, now)
-	if err != nil {
-		return 0, fmt.Errorf("insert profile: %w", err)
-	}
-
-	profileID, err := result.LastInsertId()
+	profileID, err := insertID(ctx, tx, query, profile.Name, profile.FullSync, profile.RunGravity, now, now)
 	if err != nil {
 		return 0, fmt.Errorf("insert profile: %w", err)
 	}
@@ -199,7 +194,7 @@ func insertProfileSections(ctx context.Context, q querier, profileID int64, sett
 
 func (s *Store) insertPiHole(
 	ctx context.Context,
-	tx *sql.Tx,
+	tx *transaction,
 	role string,
 	piHole model.PiHole,
 	profileID *int64,
@@ -212,7 +207,7 @@ func (s *Store) insertPiHole(
 	}
 
 	query := `INSERT INTO pihole (role, name, url, password_enc, enabled, profile_id, position, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)`
+		VALUES (?, ?, ?, ?, TRUE, ?, ?, ?, ?)`
 
 	if _, err := tx.ExecContext(ctx, query, role, piHoleName(piHole), piHole.URL.String(), password,
 		profileID, position, now, now); err != nil {
@@ -222,7 +217,7 @@ func (s *Store) insertPiHole(
 	return nil
 }
 
-func insertSchedule(ctx context.Context, tx *sql.Tx, cron *string) error {
+func insertSchedule(ctx context.Context, tx *transaction, cron *string) error {
 	value := sql.NullString{}
 	if cron != nil {
 		value = sql.NullString{String: *cron, Valid: true}
@@ -235,7 +230,7 @@ func insertSchedule(ctx context.Context, tx *sql.Tx, cron *string) error {
 	return nil
 }
 
-func (s *Store) insertWebhooks(ctx context.Context, tx *sql.Tx, webhooks *config.WebhookSettings) error {
+func (s *Store) insertWebhooks(ctx context.Context, tx *transaction, webhooks *config.WebhookSettings) error {
 	if webhooks == nil {
 		webhooks = &config.WebhookSettings{}
 	}
@@ -304,7 +299,7 @@ func (s *Store) loadPiHoles(
 
 	replicas := []Replica{}
 
-	query := `SELECT role, url, password_enc, profile_id FROM pihole WHERE enabled = 1 ORDER BY role DESC, position, id`
+	query := `SELECT role, url, password_enc, profile_id FROM pihole WHERE enabled = TRUE ORDER BY role DESC, position, id`
 
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {

@@ -121,7 +121,7 @@ func TestStore_passwordIsNotStoredInTheClear(t *testing.T) {
 
 	var digest string
 	require.NoError(t, store.db.QueryRowContext(t.Context(),
-		`SELECT password_hash FROM user WHERE username = ?`, "admin").Scan(&digest))
+		`SELECT password_hash FROM "user" WHERE username = ?`, "admin").Scan(&digest))
 
 	assert.NotContains(t, digest, testPassword)
 	assert.Contains(t, digest, "$2a$")

@@ -52,13 +52,8 @@ func (s *Store) RecordRun(ctx context.Context, run Run) (int64, error) {
 	query := `INSERT INTO sync_run (started_at, finished_at, duration_ms, mode, source, success, error)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`
 
-	result, err := tx.ExecContext(ctx, query, formatTime(run.StartedAt), formatTime(run.FinishedAt),
+	id, err := insertID(ctx, tx, query, formatTime(run.StartedAt), formatTime(run.FinishedAt),
 		run.Duration.Milliseconds(), run.Mode, run.Source, run.Success, run.Error)
-	if err != nil {
-		return 0, fmt.Errorf("insert run: %w", err)
-	}
-
-	id, err := result.LastInsertId()
 	if err != nil {
 		return 0, fmt.Errorf("insert run: %w", err)
 	}

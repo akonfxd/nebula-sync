@@ -108,15 +108,10 @@ func (s *Store) CreateInstance(ctx context.Context, input InstanceInput) (*Insta
 	query := `INSERT INTO pihole (role, name, url, password_enc, enabled, profile_id, position, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-	result, err := s.db.ExecContext(ctx, query, input.Role, input.Name, input.URL, password,
+	id, err := insertID(ctx, s.db, query, input.Role, input.Name, input.URL, password,
 		input.Enabled, input.ProfileID, input.Position, now, now)
 	if err != nil {
 		return nil, instanceWriteError(err)
-	}
-
-	id, err := result.LastInsertId()
-	if err != nil {
-		return nil, fmt.Errorf("insert pihole: %w", err)
 	}
 
 	return s.Instance(ctx, id)
@@ -253,8 +248,4 @@ func instanceWriteError(err error) error {
 	}
 
 	return fmt.Errorf("write pihole: %w", err)
-}
-
-func isForeignKeyViolation(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "foreign key constraint")
 }

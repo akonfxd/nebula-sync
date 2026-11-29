@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -227,7 +226,7 @@ func (s *Store) profileUsage(ctx context.Context, defaultID int64) (map[int64]in
 	return usage, nil
 }
 
-func clearProfileSettings(ctx context.Context, tx *sql.Tx, id int64) error {
+func clearProfileSettings(ctx context.Context, tx *transaction, id int64) error {
 	for _, query := range []string{
 		`DELETE FROM profile_key WHERE profile_id = ?`,
 		`DELETE FROM profile_section WHERE profile_id = ?`,

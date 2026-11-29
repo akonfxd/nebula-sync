@@ -1,10 +1,16 @@
 ---
 services:
   nebula-sync:
-    image: ghcr.io/lovelaze/nebula-sync:latest
+    image: nebula-sync # built from this repository: docker build -t nebula-sync .
     container_name: nebula-sync
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - nebula-sync-data:/data
     environment:
-      - PRIMARY=http://ph1.example.com|password
-      - REPLICAS=http://ph2.example.com|password,http://ph3.example.com|password
-      - FULL_SYNC=true
-      - CRON=0 * * * *
+      - TZ=Europe/London
+
+volumes:
+  nebula-sync-data:
+    external: true
