@@ -6,10 +6,7 @@ on:
       - "v*.*.*"
 
 env:
-  # Gitea's own container registry. The owner segment has to match the account
-  # that owns this repository.
-  REGISTRY: gitea.buhnet.org
-  IMAGE: ${{ github.repository_owner }}/nebula-sync
+  REGISTRY: ghcr.io
 
 jobs:
   docker:
@@ -27,19 +24,20 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      # REGISTRY_TOKEN is a personal access token with package read/write.
-      # The token Actions generates for a run is not reliably accepted by the
-      # package registry, so this uses one of its own.
+      # ghcr.io accepts the token GitHub generates for the run; packages: write
+      # above is all it needs.
       - name: Login to the registry
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.REGISTRY_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract tag
-        id: extract_tag
-        run: echo "TAG=${GITHUB_REF#refs/tags/}" >> $GITHUB_ENV
+      # Image names must be lowercase; an owner name need not be.
+      - name: Image name and tag
+        run: |
+          echo "IMAGE=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/nebula-sync" >> "$GITHUB_ENV"
+          echo "TAG=${GITHUB_REF#refs/tags/}" >> "$GITHUB_ENV"
 
       - name: Build and push
         uses: docker/build-push-action@v7
@@ -85,5 +83,4 @@ jobs:
           version: '~> v2'
           args: release --clean
         env:
-          # Gitea Actions provides this to every job; no secret to create.
-          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

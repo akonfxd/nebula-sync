@@ -72,6 +72,32 @@ jobs:
       - name: unit tests
         run: make unit-test
 
+  # The store suite again, against a real postgres.
+  store-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: "go.mod"
+      - name: store tests on postgres
+        env:
+          # Jobs run on the runner VM here, so the service is reached through its published port.
+          NEBULA_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+        run: go test -count=1 -v ./internal/store/
+
   lint:
     runs-on: ubuntu-latest
     steps:

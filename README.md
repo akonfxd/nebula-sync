@@ -61,9 +61,11 @@ delete the database to start over.
 
 ## Installation
 
-> **There is no published image for this fork — you build it.**
-> `ghcr.io/lovelaze/nebula-sync` and `docker.io/lovelaze/nebula-sync` are the
-> *upstream* images and contain none of what this README describes.
+> **Build the image yourself, or take it from wherever this fork is hosted.**
+> A tagged release publishes it to that host's registry (see
+> [CI and releases](#ci-and-releases)). `ghcr.io/lovelaze/nebula-sync` and
+> `docker.io/lovelaze/nebula-sync` are the *upstream* images and contain none
+> of what this README describes.
 
 ```bash
 docker build -t nebula-sync .
@@ -444,6 +446,29 @@ attempts per 15 minutes per client address, answering `429` with a
 
 `/api/v1/schema` exists so clients do not have to hardcode the vocabulary. It
 also reports which sections cannot be synchronized, and why.
+
+## CI and releases
+
+The repository carries workflows for both GitHub Actions and Gitea Actions.
+Gitea reads `.gitea/workflows/` and ignores `.github/workflows/` once the
+former exists; GitHub only ever reads `.github/workflows/`. So each platform
+runs its own copy:
+
+| workflow | GitHub (`.github/workflows/`) | Gitea (`.gitea/workflows/`) |
+|---|---|---|
+| `go.yml` | console, build, unit tests, store tests on postgres, lint, on every push and PR to `main` and `gui` | the same |
+| `e2e.yml` | testcontainers suites, on every push and PR | the same suites, **manual only**: job containers on a docker-mode act_runner get no docker socket |
+| `release.yml` on a `v*.*.*` tag | image to `ghcr.io/<owner>/nebula-sync`, release on GitHub, all with the run's `GITHUB_TOKEN` | image to `gitea.buhnet.org/<owner>/nebula-sync` with the `REGISTRY_TOKEN` secret, release on Gitea with `GITEA_TOKEN` |
+
+The two `go.yml` files are the same apart from how `store-postgres` reaches
+its database: on GitHub the job runs on the VM and uses the published port, on
+Gitea it runs in a container next to the service and uses its name. Change
+both when you change one.
+
+GoReleaser has one platform-neutral `.goreleaser.yaml`, which the GitHub
+release uses as it is. The Gitea release appends `.goreleaser.gitea.yaml` to it
+(the Gitea URLs and `force_token: gitea`) and runs the result, so build
+settings live in one place only.
 
 ## Notes / Known issues
 

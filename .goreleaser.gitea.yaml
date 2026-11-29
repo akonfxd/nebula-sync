@@ -1,0 +1,13 @@
+# Appended to .goreleaser.yaml by .gitea/workflows/release.yml; not a config
+# on its own. Keep only Gitea-specific keys here, and none that the base file
+# also sets: the two are concatenated, not merged.
+
+# Without this goreleaser reads the ssh remote, cannot tell what is behind it,
+# and defaults to api.github.com.
+gitea_urls:
+  api: https://gitea.buhnet.org/api/v1
+  download: https://gitea.buhnet.org
+
+# Gitea Actions injects GITHUB_TOKEN as well as GITEA_TOKEN, and goreleaser
+# refuses to guess which one a run meant.
+force_token: gitea
