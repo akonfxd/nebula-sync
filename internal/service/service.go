@@ -65,6 +65,12 @@ func Init(ctx context.Context) (*Service, error) {
 		return nil, err
 	}
 
+	if needsSetup(conf) {
+		if err := runSetup(ctx, &conf); err != nil {
+			return nil, err
+		}
+	}
+
 	configStore, err := store.Open(ctx, conf.Store)
 	if err != nil {
 		return nil, err

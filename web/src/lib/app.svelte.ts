@@ -28,6 +28,7 @@ class App {
   schema = $state<Schema | null>(null);
   version = $state('');
   initialized = $state(true);
+  setup = $state(false);
   ready = $state(false);
   page = $state<Page>(pageFromHash());
   toasts = $state<Toast[]>([]);
@@ -56,6 +57,7 @@ class App {
 
       this.version = info.version;
       this.initialized = info.initialized;
+      this.setup = info.setup;
 
       if (info.authenticated) {
         await this.adopt();

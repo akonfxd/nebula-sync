@@ -60,8 +60,11 @@ func (s *Store) SeedFromEnv(ctx context.Context, conf *config.Config) error {
 		return err
 	}
 
-	if err := s.insertPiHole(ctx, tx, rolePrimary, conf.Primary, nil, 0, now); err != nil {
-		return err
+	// The setup wizard may leave the primary for later; the environment never does.
+	if conf.Primary.URL != nil {
+		if err := s.insertPiHole(ctx, tx, rolePrimary, conf.Primary, nil, 0, now); err != nil {
+			return err
+		}
 	}
 
 	for position, replica := range conf.Replicas {

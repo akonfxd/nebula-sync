@@ -46,6 +46,8 @@ USER 1001
 
 ENV API_ENABLED=true
 ENV DB_PATH=/data/nebula-sync.db
+# Written by the first-start wizard: which database to use, and optionally the key.
+ENV BOOTSTRAP_PATH=/data/nebula-sync.setup.json
 
 VOLUME /data
 

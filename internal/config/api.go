@@ -16,6 +16,10 @@ type API struct {
 	AdminPasswordFile string        `                envconfig:"ADMIN_PASSWORD_FILE"`
 	SessionTTL        time.Duration `default:"168h"  envconfig:"SESSION_TTL"`
 	AllowedOrigins    []string      `                envconfig:"ALLOWED_ORIGINS"`
+	// Setup turns the first-start wizard on. It only ever runs while nothing is configured.
+	Setup bool `default:"true" envconfig:"SETUP"`
+	// SetupToken fixes the wizard's one-time token instead of generating one.
+	SetupToken string `envconfig:"SETUP_TOKEN"`
 }
 
 // AdminSecret returns the bootstrap administrator password, read from a file when one is configured.

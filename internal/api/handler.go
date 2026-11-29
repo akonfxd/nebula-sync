@@ -10,6 +10,8 @@ type infoResponse struct {
 	Version       string `json:"version"`
 	Initialized   bool   `json:"initialized"`
 	Authenticated bool   `json:"authenticated"`
+	// Setup is true while the first-start wizard is being served instead of the console.
+	Setup bool `json:"setup"`
 }
 
 func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {

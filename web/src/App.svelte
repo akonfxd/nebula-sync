@@ -7,6 +7,7 @@
   import Dashboard from './views/Dashboard.svelte';
   import Instances from './views/Instances.svelte';
   import Profiles from './views/Profiles.svelte';
+  import Setup from './views/Setup.svelte';
   import Users from './views/Users.svelte';
 
   app.listen();
@@ -15,6 +16,8 @@
 
 {#if !app.ready}
   <p class="empty">Loading…</p>
+{:else if app.setup}
+  <Setup />
 {:else if app.user === null}
   <Login />
 {:else}

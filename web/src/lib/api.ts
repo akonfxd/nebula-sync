@@ -9,6 +9,10 @@ import type {
   Schedule,
   Schema,
   Session,
+  SetupDatabase,
+  SetupDatabaseReport,
+  SetupDefaults,
+  SetupInput,
   Status,
   User,
 } from './types';
@@ -30,14 +34,24 @@ export class ApiError extends Error {
 
 const base = '/api/v1';
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<T> {
   let response: Response;
+
+  const headers: Record<string, string> = { ...extraHeaders };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
 
   try {
     response = await fetch(base + path, {
       method,
       credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
@@ -60,6 +74,25 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
   return payload as T;
 }
+
+const setupHeader = (token: string) => ({ 'X-Setup-Token': token });
+
+/** setup is only served while the first-start wizard runs. */
+export const setup = {
+  defaults: (token: string) =>
+    request<SetupDefaults>('GET', '/setup', undefined, setupHeader(token)),
+  testDatabase: (token: string, database: SetupDatabase, encryptionKey: string) =>
+    request<SetupDatabaseReport>(
+      'POST',
+      '/setup/database',
+      { database, encryptionKey },
+      setupHeader(token),
+    ),
+  testPiHole: (token: string, url: string, password: string) =>
+    request<void>('POST', '/setup/pihole', { url, password }, setupHeader(token)),
+  complete: (token: string, input: SetupInput) =>
+    request<{ complete: boolean }>('POST', '/setup', input, setupHeader(token)),
+};
 
 export const api = {
   info: () => request<Info>('GET', '/info'),

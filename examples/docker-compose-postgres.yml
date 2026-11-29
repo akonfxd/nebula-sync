@@ -1,0 +1,45 @@
+# nebula-sync with its configuration in PostgreSQL, in a container of its own.
+#
+#
+# To skip the database step, uncomment DB_DRIVER and DB_URL below instead.
+---
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: nebula-sync-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=nebula_sync
+      - POSTGRES_USER=nebula_sync
+      - POSTGRES_PASSWORD=${NEBULA_SYNC_DB_PASSWORD:?set NEBULA_SYNC_DB_PASSWORD}
+    volumes:
+      - nebula-sync-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nebula_sync -d nebula_sync"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  nebula-sync:
+    image: nebula-sync # built from this repository: docker build -t nebula-sync .
+    container_name: nebula-sync
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    volumes:
+      # Holds only the bootstrap file the wizard writes (and the key, if you let it).
+      - nebula-sync-data:/data
+    environment:
+      - TZ=Europe/London
+      # - DB_DRIVER=postgres
+      # - DB_URL=postgres://nebula_sync:${NEBULA_SYNC_DB_PASSWORD}@postgres:5432/nebula_sync?sslmode=disable
+      # - ENCRYPTION_KEY=${NEBULA_SYNC_KEY}
+
+volumes:
+  nebula-sync-data:
+    external: true
+  nebula-sync-postgres:
+    external: true

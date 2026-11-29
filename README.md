@@ -19,14 +19,14 @@ This project is not a part of the [official Pi-hole project](https://github.com/
 
 | | upstream | this fork |
 |---|---|---|
-| Where configuration lives | environment variables, read on every start | a SQLite database; the environment seeds it **once** |
+| Where configuration lives | environment variables, read on every start | a SQLite file **or a PostgreSQL server**; the environment seeds it **once** |
 | Changing configuration | edit the environment, restart | edit it in the console, no restart |
 | Sync settings | one set, applied to every replica | **a profile per replica** — each can sync a different set of sections |
 | Web interface | none | a built-in console, compiled into the binary |
 | Accounts | none | multi-user, `admin` and `viewer` roles, bcrypt passwords, session cookies |
 | HTTP server | `/health` only, always on | `/health` plus a JSON api under `/api/v1`, served only when `API_ENABLED=true` |
 | Pi-hole passwords at rest | only ever in the environment | AES-GCM encrypted in the database under `ENCRYPTION_KEY` |
-| First start with no configuration | fatal error | starts anyway and waits for you in the console |
+| First start with no configuration | fatal error | a **setup wizard** in the console: database, key, admin, Pi-holes |
 | Run history | last outcome in memory | every run stored, with per-replica timing and errors |
 | `/health` before the first sync | 500 | 200 — an unconfigured install is not a broken one |
 
@@ -74,8 +74,24 @@ in the binary. Nothing needs installing on the host.
 
 ### Docker Compose (recommended)
 
-The image enables the console and stores its database in `/data`, so the only
-thing it really needs is a volume and a port.
+Two ready-made files are in [`examples/`](examples):
+
+- [`docker-compose.yml`](examples/docker-compose.yml): configuration in a
+  SQLite file in the `/data` volume.
+- [`docker-compose-postgres.yml`](examples/docker-compose-postgres.yml):
+  configuration in a PostgreSQL container with a volume of its own, so
+  nothing you do to the nebula-sync container can touch it.
+
+Both declare their volumes `external`, which means `docker compose down -v`
+cannot delete them. Create them once with `docker volume create` (the files
+say which), run `docker compose up -d`, open `http://localhost:8080` and follow
+the [setup wizard](#first-run).
+
+> **Mount a volume on `/data`.** Without one, Docker gives the container an
+> anonymous volume that a new `docker run` does not reuse and
+> `docker rm -v` deletes, and the configuration goes with it.
+
+Seeding from the environment, exactly as upstream, still works:
 
 ```yaml
 ---
@@ -162,9 +178,41 @@ nebula-sync run --env-file .env
 
 ## First run
 
-With the console enabled there are two ways to start.
+With the console enabled there are three ways to start.
 
-**Nothing configured.** The service starts, warns that nothing is configured,
+**The setup wizard.** When nothing at all is configured (no database yet, no
+`DB_DRIVER`/`DB_URL`, no `PRIMARY`), the service serves a wizard instead of the
+console. It asks for a one-time token, printed in the log:
+
+```bash
+docker logs nebula-sync 2>&1 | grep -i token
+```
+
+so that nobody else on the network can claim the install first. Then it walks
+through:
+
+1. **Database:** a SQLite file, or a PostgreSQL server (fields or a URL),
+   with a *Test connection* button. Pointing it at a PostgreSQL database that
+   already holds a nebula-sync configuration reconnects to it and keeps
+   everything, which is how you recover after losing the app container.
+2. **Encryption key:** generated for you, or your own; optionally saved
+   next to the bootstrap file. Skipped when `ENCRYPTION_KEY` is set.
+3. **Administrator:** skipped when `API_ADMIN_USERNAME`/`PASSWORD` are set, or
+   when reconnecting to a database that has accounts.
+4. **Pi-holes:** the primary and the replicas, each with a *Test* button
+   that signs in to it. Optional; they can be added later.
+5. **Sync:** full or selective, gravity, and the cron schedule.
+
+The choice of database is written to `BOOTSTRAP_PATH`
+(`/data/nebula-sync.setup.json` in the image). That file is the only thing that
+has to survive for the service to find its database again; with PostgreSQL even
+losing it only means running the wizard once more and reconnecting. When the
+wizard finishes, the console starts in the same process, with no restart.
+
+Set `API_SETUP=false` to turn the wizard off and get the behaviour described
+next instead.
+
+**Nothing configured, wizard off.** The service starts, warns that nothing is configured,
 and serves the console. Open it, create the first administrator, add the
 primary and the replicas, and press Sync. Nothing needs restarting.
 
@@ -212,7 +260,13 @@ new in this fork, except `TZ` and the `CLIENT_*` family.
 
 | Name | Default | Example | Description |
 |------|---------|---------|-------------|
-| `DB_PATH` | `nebula-sync.db` | `/data/nebula-sync.db` | Where the configuration database lives. The container image sets `/data/nebula-sync.db`. |
+| `DB_DRIVER` | `sqlite` | `postgres` | Which database holds the configuration. Setting it, or `DB_URL`, skips the wizard's database step and overrides the bootstrap file. |
+| `DB_PATH` | `nebula-sync.db` | `/data/nebula-sync.db` | The SQLite file. The container image sets `/data/nebula-sync.db`. |
+| `DB_URL` | n/a | `postgres://user:pass@postgres:5432/nebula_sync?sslmode=disable` | PostgreSQL connection string, for `DB_DRIVER=postgres`. The password is redacted in logs. |
+| `DB_URL_FILE` | n/a | `/run/secrets/db_url` | Read the connection string from a file instead (Docker secrets). |
+| `BOOTSTRAP_PATH` | `nebula-sync.setup.json` | `/data/nebula-sync.setup.json` | Where the setup wizard records the database it chose. The container image sets `/data/nebula-sync.setup.json`. |
+| `API_SETUP` | `true` | `false` | Serve the setup wizard when nothing is configured. |
+| `API_SETUP_TOKEN` | generated | | Fix the wizard's one-time token instead of generating one, for automated installs. |
 | `ENCRYPTION_KEY` | n/a | 64 hex characters | 32-byte key, hex or base64, used to encrypt Pi-hole passwords at rest. Without it they are stored in plain text and the service warns on every start. |
 | `ENCRYPTION_KEY_FILE` | n/a | `/run/secrets/key` | Read the key from a file instead (Docker secrets). |
 | `PASSWORD_COST` | `12` | `10` | bcrypt work factor for console accounts. Lower it on slow hardware, where signing in can otherwise take seconds. |
