@@ -1,0 +1,94 @@
+# Gitea Actions only. GitHub runs .github/workflows/release.yml instead.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+env:
+  # Gitea's own container registry. The owner segment has to match the account
+  # that owns this repository.
+  REGISTRY: gitea.buhnet.org
+  IMAGE: ${{ github.repository_owner }}/nebula-sync
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # REGISTRY_TOKEN is a personal access token with package read/write.
+      # The token Actions generates for a run is not reliably accepted by the
+      # package registry, so this uses one of its own.
+      - name: Login to the registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+
+      - name: Extract tag
+        id: extract_tag
+        run: echo "TAG=${GITHUB_REF#refs/tags/}" >> "$GITHUB_ENV"
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE }}:latest
+            ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ env.TAG }}
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+          build-args: |
+            VERSION=${{ env.TAG }}
+
+  release:
+    needs: docker
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      -
+        name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      -
+        name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # The base config is platform neutral; the overlay points it at Gitea.
+      -
+        name: Compose the Gitea goreleaser config
+        run: cat .goreleaser.yaml .goreleaser.gitea.yaml > "$RUNNER_TEMP/goreleaser.yaml"
+      -
+        name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: release --clean --config ${{ runner.temp }}/goreleaser.yaml
+        env:
+          # Gitea Actions provides this to every job; no secret to create.
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}

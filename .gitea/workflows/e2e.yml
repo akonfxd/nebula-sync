@@ -1,0 +1,20 @@
+name: e2e
+
+# Gitea Actions. internal/pihole and e2e start real Pi-hole containers through
+# testcontainers, so this only works on a runner that can reach a docker
+# socket, which the docker-mode act_runner does not give its job containers.
+# It is manual rather than automatic, so it does not leave every push red.
+on:
+  workflow_dispatch:
+
+jobs:
+
+  container-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: "go.mod"
+      - name: container tests
+        run: make container-test
