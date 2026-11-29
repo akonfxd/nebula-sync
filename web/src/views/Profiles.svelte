@@ -65,7 +65,7 @@
       fullSync: profile.fullSync,
       runGravity: profile.runGravity,
       gravity: { ...base.gravity, ...profile.gravity },
-      sections: { ...base.sections, ...structuredClone(profile.sections) },
+      sections: { ...base.sections, ...$state.snapshot(profile.sections) },
     };
   }
 
