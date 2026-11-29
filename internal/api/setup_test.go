@@ -21,7 +21,7 @@ type fakeSetupper struct {
 	err       error
 }
 
-func (f *fakeSetupper) Defaults() SetupDefaults { return SetupDefaults{GeneratedKey: "k"} }
+func (*fakeSetupper) Defaults() SetupDefaults { return SetupDefaults{GeneratedKey: "k"} }
 
 func (f *fakeSetupper) TestDatabase(context.Context, SetupDatabase, string) (*SetupDatabaseReport, error) {
 	return &SetupDatabaseReport{}, f.err

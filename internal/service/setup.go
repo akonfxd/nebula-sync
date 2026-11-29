@@ -305,40 +305,15 @@ func (w *setupWizard) Complete(ctx context.Context, input api.SetupInput) error 
 		return fmt.Errorf("%w: %w", api.ErrSetupInput, store.ErrWeakPassword)
 	}
 
-	created := false
+	cleanup := createdSQLiteCleanup(conf)
 
-	if conf.Driver == store.DriverSQLite {
-		if _, err := os.Stat(conf.Path); errors.Is(err, os.ErrNotExist) {
-			created = true
-		}
-	}
-
-	if err := w.provision(ctx, conf, seed, input.Admin, adminFromEnv); err != nil {
-		if created {
-			removeSQLite(conf.Path)
-		}
-
+	if err := provision(ctx, conf, seed, input.Admin, adminFromEnv); err != nil {
+		cleanup()
 		return err
 	}
 
-	bootstrap := &config.Bootstrap{Driver: conf.Driver}
-
-	switch conf.Driver {
-	case store.DriverPostgres:
-		bootstrap.URL = conf.DatabaseURL
-	default:
-		bootstrap.Path = conf.Path
-	}
-
-	if input.StoreKey && !config.KeyFromEnv() {
-		bootstrap.EncryptionKey = conf.EncryptionKey
-	}
-
-	if err := config.SaveBootstrap(w.conf.Store.BootstrapPath, bootstrap); err != nil {
-		if created {
-			removeSQLite(conf.Path)
-		}
-
+	if err := w.saveBootstrap(conf, input.StoreKey); err != nil {
+		cleanup()
 		return err
 	}
 
@@ -352,7 +327,38 @@ func (w *setupWizard) Complete(ctx context.Context, input api.SetupInput) error 
 	return nil
 }
 
-func (w *setupWizard) provision(
+// createdSQLiteCleanup removes a sqlite database the completion would create
+// fresh, and does nothing for an existing one or for postgres.
+func createdSQLiteCleanup(conf *config.Store) func() {
+	if conf.Driver != store.DriverSQLite {
+		return func() {}
+	}
+
+	if _, err := os.Stat(conf.Path); !errors.Is(err, os.ErrNotExist) {
+		return func() {}
+	}
+
+	return func() { removeSQLite(conf.Path) }
+}
+
+func (w *setupWizard) saveBootstrap(conf *config.Store, storeKey bool) error {
+	bootstrap := &config.Bootstrap{Driver: conf.Driver}
+
+	switch conf.Driver {
+	case store.DriverPostgres:
+		bootstrap.URL = conf.DatabaseURL
+	default:
+		bootstrap.Path = conf.Path
+	}
+
+	if storeKey && !config.KeyFromEnv() {
+		bootstrap.EncryptionKey = conf.EncryptionKey
+	}
+
+	return config.SaveBootstrap(w.conf.Store.BootstrapPath, bootstrap)
+}
+
+func provision(
 	ctx context.Context,
 	conf *config.Store,
 	seed *config.Config,
@@ -391,6 +397,10 @@ func (w *setupWizard) provision(
 		return nil
 	}
 
+	return provisionAdmin(ctx, configStore, admin)
+}
+
+func provisionAdmin(ctx context.Context, configStore *store.Store, admin *api.SetupAdmin) error {
 	if _, err := configStore.CreateUser(ctx, strings.TrimSpace(admin.Username), admin.Password, store.RoleAdmin); err != nil {
 		if errors.Is(err, store.ErrWeakPassword) || errors.Is(err, store.ErrUserExists) {
 			return fmt.Errorf("%w: %w", api.ErrSetupInput, err)

@@ -37,7 +37,8 @@ func usePostgres(t *testing.T, conf *config.Store) {
 	if key == memoryPath {
 		// Every :memory: database is a fresh one.
 		counter, _ := memorySchemas.LoadOrStore(t.Name(), new(int))
-		n := counter.(*int)
+		n, ok := counter.(*int)
+		require.True(t, ok)
 		*n++
 		key = t.Name() + ":memory:" + string(rune('a'+*n))
 	}

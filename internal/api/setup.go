@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	setupTokenHeader = "X-Setup-Token"
+	setupTokenHeader = "X-Setup-Token" //nolint:gosec // the name of an http header, not a credential
 	setupTokenBytes  = 12
 	setupTestTimeout = 20 * time.Second
 )

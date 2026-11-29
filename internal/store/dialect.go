@@ -26,6 +26,8 @@ type dialect struct {
 	numbered      bool
 }
 
+const rebindGrowth = 8 // a rebound placeholder ($NN) is longer than a ?
+
 var (
 	sqliteDialect   = dialect{name: DriverSQLite, migrationsDir: "migrations/sqlite"}
 	postgresDialect = dialect{name: DriverPostgres, migrationsDir: "migrations/postgres", numbered: true}
@@ -44,7 +46,7 @@ func (d dialect) rebind(query string) string {
 		n     int
 	)
 
-	out.Grow(len(query) + 8)
+	out.Grow(len(query) + rebindGrowth)
 
 	for _, r := range query {
 		switch {
@@ -56,12 +58,12 @@ func (d dialect) rebind(query string) string {
 			quote = r
 		case r == '?':
 			n++
-			out.WriteString("$" + strconv.Itoa(n))
+			_, _ = out.WriteString("$" + strconv.Itoa(n))
 
 			continue
 		}
 
-		out.WriteRune(r)
+		_, _ = out.WriteRune(r)
 	}
 
 	return out.String()

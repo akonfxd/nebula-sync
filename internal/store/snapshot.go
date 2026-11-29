@@ -60,17 +60,8 @@ func (s *Store) SeedFromEnv(ctx context.Context, conf *config.Config) error {
 		return err
 	}
 
-	// The setup wizard may leave the primary for later; the environment never does.
-	if conf.Primary.URL != nil {
-		if err := s.insertPiHole(ctx, tx, rolePrimary, conf.Primary, nil, 0, now); err != nil {
-			return err
-		}
-	}
-
-	for position, replica := range conf.Replicas {
-		if err := s.insertPiHole(ctx, tx, roleReplica, replica, &profileID, position, now); err != nil {
-			return err
-		}
+	if err := s.insertInstances(ctx, tx, conf, profileID, now); err != nil {
+		return err
 	}
 
 	if err := insertSchedule(ctx, tx, conf.Sync.Cron); err != nil {
@@ -123,6 +114,30 @@ func (s *Store) SeedEmpty(ctx context.Context) error {
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit seed: %w", err)
+	}
+
+	return nil
+}
+
+// insertInstances stores the primary and the replicas. A setup wizard that
+// skipped its pi-holes leaves the primary for later; the environment never does.
+func (s *Store) insertInstances(
+	ctx context.Context,
+	tx *transaction,
+	conf *config.Config,
+	profileID int64,
+	now string,
+) error {
+	if conf.Primary.URL != nil {
+		if err := s.insertPiHole(ctx, tx, rolePrimary, conf.Primary, nil, 0, now); err != nil {
+			return err
+		}
+	}
+
+	for position, replica := range conf.Replicas {
+		if err := s.insertPiHole(ctx, tx, roleReplica, replica, &profileID, position, now); err != nil {
+			return err
+		}
 	}
 
 	return nil

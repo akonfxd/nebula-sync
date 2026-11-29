@@ -175,7 +175,7 @@ func TestSetupWizard_InvalidInputLeavesNothingBehind(t *testing.T) {
 			require.ErrorIs(t, err, api.ErrSetupInput)
 
 			_, statErr := os.Stat(conf.Store.Path)
-			assert.ErrorIs(t, statErr, os.ErrNotExist, "sqlite file left behind")
+			require.ErrorIs(t, statErr, os.ErrNotExist, "sqlite file left behind")
 
 			_, found, _ := config.LoadBootstrap(conf.Store.BootstrapPath)
 			assert.False(t, found, "bootstrap written")

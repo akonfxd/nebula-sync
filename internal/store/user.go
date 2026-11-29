@@ -185,7 +185,9 @@ func (s *Store) Authenticate(ctx context.Context, username, password string) (*U
 		return nil, ErrInvalidCredentials
 	}
 
-	if _, err := s.db.ExecContext(ctx, `UPDATE "user" SET last_login_at = ? WHERE id = ?`, formatTime(nowUTC()), id); err != nil {
+	if _, err := s.db.ExecContext(
+		ctx, `UPDATE "user" SET last_login_at = ? WHERE id = ?`, formatTime(nowUTC()), id,
+	); err != nil {
 		return nil, fmt.Errorf("record login: %w", err)
 	}
 
