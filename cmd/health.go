@@ -1,8 +1,8 @@
 package cmd
 
 import (
-	"fmt"
 	"net"
+	"net/url"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -39,6 +39,8 @@ func healthURL() string {
 		addr = net.JoinHostPort(host, port)
 	}
 
-	//nolint:revive // the healthcheck always targets the loopback api over plain http.
-	return fmt.Sprintf("http://%s/health", addr)
+	// The healthcheck always targets the loopback api over plain http.
+	target := url.URL{Scheme: "http", Host: addr, Path: "/health"}
+
+	return target.String()
 }
