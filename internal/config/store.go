@@ -77,8 +77,8 @@ func (s *Store) URL() (string, error) {
 	return strings.TrimSpace(string(value)), nil
 }
 
-// RedactDSN hides the password in a postgres connection string so it can be logged.
-func RedactDSN(dsn string) string {
+// RedactDatabaseString hides the password in a postgres connection string so it can be logged.
+func RedactDatabaseString(dsn string) string {
 	parsed, err := url.Parse(dsn)
 	if err != nil || parsed.Scheme == "" {
 		return redactValue(dsn)
@@ -92,7 +92,7 @@ func (s *Store) String() string {
 		"{Driver:%s Path:%s DatabaseURL:%s DatabaseURLFile:%s EncryptionKey:%s EncryptionKeyFile:%s PasswordCost:%d}",
 		s.Driver,
 		s.Path,
-		RedactDSN(s.DatabaseURL),
+		RedactDatabaseString(s.DatabaseURL),
 		s.DatabaseURLFile,
 		redactValue(s.EncryptionKey),
 		s.EncryptionKeyFile,

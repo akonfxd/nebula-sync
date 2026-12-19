@@ -29,6 +29,38 @@ func TestConfig_String_RedactsEncryptionKey(t *testing.T) {
 	assert.NotContains(t, conf.String(), "key-secret")
 }
 
+func TestRedactDatabaseString_HidesThePassword(t *testing.T) {
+	out := RedactDatabaseString("postgres://nebula:db-secret@db.example.com:5432/nebula?sslmode=disable")
+
+	assert.NotContains(t, out, "db-secret")
+	assert.Contains(t, out, "postgres://nebula:")
+	assert.Contains(t, out, "db.example.com:5432/nebula")
+	assert.Contains(t, out, "sslmode=disable")
+}
+
+func TestRedactDatabaseString_RedactsAStringItCannotParse(t *testing.T) {
+	out := RedactDatabaseString("host=db.example.com user=nebula password=db-secret dbname=nebula")
+
+	assert.NotContains(t, out, "db-secret")
+	assert.Equal(t, redactedValue, out)
+}
+
+func TestRedactDatabaseString_KeepsAnEmptyValueEmpty(t *testing.T) {
+	assert.Empty(t, RedactDatabaseString(""))
+}
+
+func TestStore_String_RedactsTheDatabasePassword(t *testing.T) {
+	store := Store{
+		Driver:      "postgres",
+		DatabaseURL: "postgres://nebula:db-secret@db.example.com:5432/nebula",
+	}
+
+	out := store.String()
+
+	assert.NotContains(t, out, "db-secret")
+	assert.Contains(t, out, "db.example.com:5432/nebula")
+}
+
 func TestStore_Key_FromFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "key")
 	require.NoError(t, os.WriteFile(path, []byte("  file-key\n"), 0o600))

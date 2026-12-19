@@ -131,7 +131,7 @@ func openConfigured(ctx context.Context, conf *config.Store) (*database, string,
 			return nil, "", err
 		}
 
-		return &database{DB: db, dialect: postgresDialect}, config.RedactDSN(dsn), nil
+		return &database{DB: db, dialect: postgresDialect}, config.RedactDatabaseString(dsn), nil
 	default:
 		return nil, "", fmt.Errorf("%w, not %q", ErrUnknownDriver, conf.Driver)
 	}
