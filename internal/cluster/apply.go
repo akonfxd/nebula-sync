@@ -27,28 +27,15 @@ type Result struct {
 	Drift   []Drift
 }
 
-// Apply works out what a Pi-hole's record array should become, given what is
-// on it now, what this member wrote last time, and what the cluster merged.
-//
-// Subtracting the previous footprint before adding the new one is what makes
-// the write non-destructive and still able to delete:
-//
-//   - a record somebody typed into the Pi-hole is not in the footprint, so it
-//     survives every apply
-//   - a record this member used to publish and no longer does is in the
-//     footprint and not in merged, so it leaves
-//   - a record somebody deleted by hand that the cluster does not own stays
-//     deleted, because nothing re-adds what the cluster does not own
-//
-// Changed compares as a set. Reordering an array has no effect on resolution,
-// and rewriting it to fix the order would reload FTL for nothing.
+// Apply is (onPiHole - footprint) + merged: non-destructive, still able to delete, compared as a set.
 func Apply(kind Kind, onPiHole, footprint, merged []string) Result {
 	var (
-		owned   = toSet(footprint)
-		claimed = claimedNames(kind, merged)
-		taken   = make(map[string]bool, len(onPiHole))
-		final   = make([]string, 0, len(onPiHole)+len(merged))
-		drift   []Drift
+		owned     = toSet(footprint)
+		published = toSet(merged)
+		claimed   = claimedNames(kind, merged)
+		taken     = make(map[string]bool, len(onPiHole))
+		final     = make([]string, 0, len(onPiHole)+len(merged))
+		drift     []Drift
 	)
 
 	for _, value := range onPiHole {
@@ -58,15 +45,18 @@ func Apply(kind Kind, onPiHole, footprint, merged []string) Result {
 
 		taken[value] = true
 
-		if owned, collides := collidesWith(kind, claimed, value); collides {
-			drift = append(drift, Drift{
-				Kind:    kind,
-				Name:    owned.name,
-				Local:   value,
-				Cluster: owned.value,
-			})
+		// A record the cluster publishes verbatim is the same record from both sides, not an edit.
+		if !published[value] {
+			if claim, collides := collidesWith(kind, claimed, value); collides {
+				drift = append(drift, Drift{
+					Kind:    kind,
+					Name:    claim.name,
+					Local:   value,
+					Cluster: claim.value,
+				})
 
-			continue
+				continue
+			}
 		}
 
 		final = append(final, value)
