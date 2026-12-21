@@ -20,6 +20,7 @@ import (
 
 	"github.com/lovelaze/nebula-sync/internal/api/ui"
 	"github.com/lovelaze/nebula-sync/internal/config"
+	"github.com/lovelaze/nebula-sync/internal/peer"
 	"github.com/lovelaze/nebula-sync/internal/pihole/model"
 	"github.com/lovelaze/nebula-sync/internal/store"
 	"github.com/lovelaze/nebula-sync/internal/sync"
@@ -67,10 +68,45 @@ func (c *fakeController) Syncing() bool {
 	return c.syncing
 }
 
+// fakePeers stands in for the other sites. Pairing is a two-party exchange, so
+// the only way to test this side of it in one process is to record what it sent
+// and answer as the other side would.
+type fakePeers struct {
+	pairCalls []peer.PairRequest
+	pairReply *peer.PairResponse
+	pairErr   error
+
+	identityToken string
+	identityReply *peer.Identity
+	identityErr   error
+}
+
+func (p *fakePeers) Pair(_ context.Context, baseURL string, request peer.PairRequest) (*peer.PairResponse, error) {
+	request.URL = request.URL + "|to=" + baseURL
+	p.pairCalls = append(p.pairCalls, request)
+
+	if p.pairErr != nil {
+		return nil, p.pairErr
+	}
+
+	return p.pairReply, nil
+}
+
+func (p *fakePeers) Identity(_ context.Context, _, token string) (*peer.Identity, error) {
+	p.identityToken = token
+
+	if p.identityErr != nil {
+		return nil, p.identityErr
+	}
+
+	return p.identityReply, nil
+}
+
 type testAPI struct {
 	server     *Server
 	store      *store.Store
 	controller *fakeController
+	peers      *fakePeers
 	cookie     *http.Cookie
 }
 
@@ -90,11 +126,14 @@ func newTestAPI(t *testing.T) *testAPI {
 	})
 
 	controller := &fakeController{}
+	peers := &fakePeers{}
 
 	return &testAPI{
-		server:     NewServer(sync.NewState(), configStore, controller, &config.API{Addr: ":0", SessionTTL: time.Hour}),
+		server: NewServer(sync.NewState(), configStore, controller, peers,
+			&config.API{Addr: ":0", SessionTTL: time.Hour}),
 		store:      configStore,
 		controller: controller,
+		peers:      peers,
 	}
 }
 

@@ -11,15 +11,16 @@ import (
 
 	"github.com/lovelaze/nebula-sync/internal/api/ui"
 	"github.com/lovelaze/nebula-sync/internal/config"
+	"github.com/lovelaze/nebula-sync/internal/peer"
 	"github.com/lovelaze/nebula-sync/internal/store"
 	"github.com/lovelaze/nebula-sync/internal/sync"
 )
 
 const (
-	readHeaderTimeout    = 10 * time.Second
-	shutdownTimeout      = 10 * time.Second
-	sessionPurgeInterval = time.Hour
-	defaultSessionTTL    = 7 * 24 * time.Hour
+	readHeaderTimeout = 10 * time.Second
+	shutdownTimeout   = 10 * time.Second
+	purgeInterval     = time.Hour
+	defaultSessionTTL = 7 * 24 * time.Hour
 )
 
 // Controller is the running service, as the api is allowed to see it.
@@ -36,18 +37,35 @@ type Controller interface {
 	Syncing() bool
 }
 
+// Peers is the other nebula-sync instances, as the api is allowed to reach
+// them. It is an interface so that pairing can be tested without two processes.
+type Peers interface {
+	// Pair completes a pairing against a peer that minted a join code.
+	Pair(ctx context.Context, baseURL string, request peer.PairRequest) (*peer.PairResponse, error)
+	// Identity asks a peer who it is, with the credential held for it.
+	Identity(ctx context.Context, baseURL, token string) (*peer.Identity, error)
+}
+
 type Server struct {
 	state      *sync.State
 	store      *store.Store
 	controller Controller
+	peers      Peers
 	router     *chi.Mux
 	addr       string
 	sessionTTL time.Duration
 	origins    []string
 	logins     *limiter
+	pairings   *limiter
 }
 
-func NewServer(state *sync.State, configStore *store.Store, controller Controller, conf *config.API) *Server {
+func NewServer(
+	state *sync.State,
+	configStore *store.Store,
+	controller Controller,
+	peers Peers,
+	conf *config.API,
+) *Server {
 	if conf == nil {
 		conf = &config.API{}
 	}
@@ -61,11 +79,13 @@ func NewServer(state *sync.State, configStore *store.Store, controller Controlle
 		state:      state,
 		store:      configStore,
 		controller: controller,
+		peers:      peers,
 		router:     chi.NewRouter(),
 		addr:       conf.Addr,
 		sessionTTL: ttl,
 		origins:    conf.AllowedOrigins,
 		logins:     newLimiter(loginAttempts, loginWindow),
+		pairings:   newLimiter(pairAttempts, pairWindow),
 	}
 
 	server.routes()
@@ -103,6 +123,8 @@ func (s *Server) routes() {
 			r.Get("/schedule", s.scheduleHandler)
 			r.Get("/instances", s.instancesHandler)
 			r.Get("/profiles", s.profilesHandler)
+			r.Get("/cluster/self", s.clusterSelfHandler)
+			r.Get("/cluster/members", s.clusterMembersHandler)
 
 			r.Group(func(r chi.Router) {
 				r.Use(adminOnly)
@@ -118,6 +140,15 @@ func (s *Server) routes() {
 				r.Put("/profiles/{id}", s.updateProfileHandler)
 				r.Delete("/profiles/{id}", s.deleteProfileHandler)
 
+				r.Put("/cluster/self", s.updateClusterSelfHandler)
+				r.Put("/cluster/members/{id}", s.updateClusterMemberHandler)
+				r.Delete("/cluster/members/{id}", s.deleteClusterMemberHandler)
+				r.Post("/cluster/members/{id}/check", s.checkClusterMemberHandler)
+				r.Get("/cluster/join-codes", s.joinCodesHandler)
+				r.Post("/cluster/join-codes", s.createJoinCodeHandler)
+				r.Delete("/cluster/join-codes/{id}", s.deleteJoinCodeHandler)
+				r.Post("/cluster/peers", s.createClusterPeerHandler)
+
 				r.Get("/users", s.usersHandler)
 				r.Post("/users", s.createUserHandler)
 				r.Put("/users/{id}", s.updateUserHandler)
@@ -126,7 +157,30 @@ func (s *Server) routes() {
 		})
 	})
 
+	s.peerRoutes()
+
 	s.router.NotFound(ui.Handler().ServeHTTP)
+}
+
+// peerRoutes are for other nebula-sync instances, and are mounted outside
+// /api/v1 on purpose: that group's same-origin check exists to stop a browser
+// from being used as a confused deputy, and a peer sends no cookie and no
+// Origin. Applying it here would reject every legitimate peer instead.
+func (s *Server) peerRoutes() {
+	s.router.Route("/cluster/v1", func(r chi.Router) {
+		r.Use(noStore)
+
+		r.NotFound(apiNotFound)
+		r.MethodNotAllowed(apiMethodNotAllowed)
+
+		r.Post("/pair", s.peerPairHandler)
+
+		r.Group(func(r chi.Router) {
+			r.Use(s.peerAuthenticated)
+
+			r.Get("/identity", s.peerIdentityHandler)
+		})
+	})
 }
 
 func apiNotFound(w http.ResponseWriter, _ *http.Request) {
@@ -158,7 +212,7 @@ func (s *Server) Start(ctx context.Context) {
 		}
 	}()
 
-	go s.purgeSessions(ctx)
+	go s.purgeExpired(ctx)
 
 	go func() {
 		<-ctx.Done()
@@ -172,13 +226,14 @@ func (s *Server) Start(ctx context.Context) {
 	}()
 }
 
-// purgeSessions drops expired sessions so the table cannot grow without bound.
-func (s *Server) purgeSessions(ctx context.Context) {
+// purgeExpired drops what has run out of life, so neither table can grow
+// without bound: sessions nobody can use, and join codes nobody can redeem.
+func (s *Server) purgeExpired(ctx context.Context) {
 	if s.store == nil {
 		return
 	}
 
-	ticker := time.NewTicker(sessionPurgeInterval)
+	ticker := time.NewTicker(purgeInterval)
 	defer ticker.Stop()
 
 	for {
@@ -186,16 +241,21 @@ func (s *Server) purgeSessions(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			purged, err := s.store.PurgeExpiredSessions(ctx)
-			if err != nil {
-				log.Warn().Err(err).Msg("Failed to purge expired sessions")
-
-				continue
-			}
-
-			if purged > 0 {
-				log.Debug().Int64("sessions", purged).Msg("Purged expired sessions")
-			}
+			purge(ctx, "sessions", s.store.PurgeExpiredSessions)
+			purge(ctx, "join codes", s.store.PurgeExpiredJoinCodes)
 		}
+	}
+}
+
+func purge(ctx context.Context, what string, drop func(context.Context) (int64, error)) {
+	purged, err := drop(ctx)
+	if err != nil {
+		log.Warn().Err(err).Str("table", what).Msg("Failed to purge expired rows")
+
+		return
+	}
+
+	if purged > 0 {
+		log.Debug().Int64("rows", purged).Str("table", what).Msg("Purged expired rows")
 	}
 }

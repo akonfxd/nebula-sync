@@ -3,13 +3,19 @@ package api
 import (
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
 
 const (
-	loginAttempts   = 10
-	loginWindow     = 15 * time.Minute
+	loginAttempts = 10
+	loginWindow   = 15 * time.Minute
+	// pairAttempts guards the one route a stranger may call. A join code cannot
+	// be guessed, so this bounds the work a stranger can ask for, not the
+	// chance of them succeeding.
+	pairAttempts    = 10
+	pairWindow      = 15 * time.Minute
 	limiterCapacity = 4096
 )
 
@@ -83,4 +89,11 @@ func clientIP(r *http.Request) string {
 	}
 
 	return host
+}
+
+// writeRetryAfter answers a request a limiter turned away, telling the caller
+// when the window reopens.
+func writeRetryAfter(w http.ResponseWriter, retryAfter time.Duration, message string) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())+1))
+	writeError(w, http.StatusTooManyRequests, message)
 }

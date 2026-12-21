@@ -291,7 +291,7 @@ func TestRun_keepsServingAfterAFailedFirstSync(t *testing.T) {
 	target.On("Sync", mock.Anything, mock.Anything).Return(nil, syncErr)
 
 	service, configStore := testService(t, target)
-	service.server = api.NewServer(service.State, configStore, service, &config.API{Addr: "127.0.0.1:0"})
+	service.server = api.NewServer(service.State, configStore, service, nil, &config.API{Addr: "127.0.0.1:0"})
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

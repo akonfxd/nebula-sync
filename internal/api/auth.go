@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -169,8 +168,7 @@ func (s *Server) allowAttempt(w http.ResponseWriter, key string) bool {
 		return true
 	}
 
-	w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())+1))
-	writeError(w, http.StatusTooManyRequests, "too many attempts, try again later")
+	writeRetryAfter(w, retryAfter, "too many attempts, try again later")
 
 	return false
 }

@@ -19,6 +19,8 @@ var (
 		store.ErrUserNotFound,
 		store.ErrInstanceNotFound,
 		store.ErrProfileNotFound,
+		store.ErrMemberNotFound,
+		store.ErrJoinCodeNotFound,
 	}
 
 	conflictErrors = []error{
@@ -29,6 +31,11 @@ var (
 		store.ErrPrimaryRequired,
 		store.ErrDefaultProfile,
 		store.ErrLastAdmin,
+		store.ErrMemberExists,
+		store.ErrSelfExists,
+		store.ErrSelfProtected,
+		store.ErrSelfRequired,
+		store.ErrNoMemberToken,
 	}
 
 	badRequestErrors = []error{
@@ -41,6 +48,10 @@ var (
 		store.ErrInstanceName,
 		store.ErrPasswordRequired,
 		store.ErrProfileName,
+		store.ErrMemberName,
+		store.ErrMemberURL,
+		store.ErrInvalidKind,
+		store.ErrUnreadableValue,
 		errUnknownGravityTable,
 		errUnknownSection,
 		errUnknownFilter,
@@ -73,6 +84,10 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrInvalidCredentials), errors.Is(err, store.ErrSessionInvalid):
 		writeError(w, http.StatusUnauthorized, err.Error())
+	// A spent or unknown join code is an authorisation failure, not a bad
+	// request: the request was well formed and this instance is refusing it.
+	case errors.Is(err, store.ErrJoinCode):
+		writeError(w, http.StatusForbidden, err.Error())
 	case matches(err, notFoundErrors):
 		writeError(w, http.StatusNotFound, err.Error())
 	case matches(err, conflictErrors):

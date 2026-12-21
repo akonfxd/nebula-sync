@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/lovelaze/nebula-sync/internal/cluster"
 	"github.com/lovelaze/nebula-sync/internal/config"
 	"github.com/lovelaze/nebula-sync/internal/store"
 	"github.com/lovelaze/nebula-sync/internal/sync"
@@ -367,4 +368,157 @@ func errorText(err error) string {
 	}
 
 	return err.Error()
+}
+
+type clusterSelfResponse struct {
+	// Configured is false on an instance that has not been named in a cluster.
+	// A single site install never names itself, so the console shows the
+	// cluster as off rather than as broken.
+	Configured bool   `json:"configured"`
+	Name       string `json:"name"`
+	URL        string `json:"url"`
+	Generation int64  `json:"generation"`
+}
+
+func newClusterSelfResponse(self store.Member) clusterSelfResponse {
+	return clusterSelfResponse{
+		Configured: true,
+		Name:       self.Name,
+		URL:        self.URL,
+		Generation: self.Generation,
+	}
+}
+
+type clusterSelfRequest struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// memberResponse has nowhere to put either credential, the same way
+// instanceResponse has nowhere to put a password. One of the two could not be
+// shown even if there were a field for it: only its digest was stored.
+type memberResponse struct {
+	ID    int64         `json:"id"`
+	Name  string        `json:"name"`
+	URL   string        `json:"url"`
+	Scope cluster.Scope `json:"scope"`
+	// Paired reports credentials in both directions. Polling the peer and being
+	// polled by it are separate grants, and half of a pair is not a cluster.
+	Paired      bool       `json:"paired"`
+	CanPoll     bool       `json:"canPoll"`
+	CanBePolled bool       `json:"canBePolled"`
+	IsSelf      bool       `json:"isSelf"`
+	Enabled     bool       `json:"enabled"`
+	Priority    int        `json:"priority"`
+	Generation  int64      `json:"generation"`
+	LastSeenAt  *time.Time `json:"lastSeenAt"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
+}
+
+func newMemberResponse(member store.Member) memberResponse {
+	return memberResponse{
+		ID:          member.ID,
+		Name:        member.Name,
+		URL:         member.URL,
+		Scope:       member.Scope,
+		Paired:      member.Paired(),
+		CanPoll:     member.HasOutboundToken,
+		CanBePolled: member.HasInboundToken,
+		IsSelf:      member.IsSelf,
+		Enabled:     member.Enabled,
+		Priority:    member.Priority,
+		Generation:  member.Generation,
+		LastSeenAt:  member.LastSeenAt,
+		UpdatedAt:   member.UpdatedAt,
+	}
+}
+
+type memberRequest struct {
+	Name     string         `json:"name"`
+	URL      string         `json:"url"`
+	Scope    *cluster.Scope `json:"scope"`
+	Enabled  *bool          `json:"enabled"`
+	Priority *int           `json:"priority"`
+}
+
+func (r memberRequest) input(current store.Member) store.MemberInput {
+	input := store.MemberInput{
+		Name:     r.Name,
+		URL:      r.URL,
+		Scope:    r.Scope,
+		Enabled:  current.Enabled,
+		Priority: current.Priority,
+	}
+
+	if r.Enabled != nil {
+		input.Enabled = *r.Enabled
+	}
+
+	if r.Priority != nil {
+		input.Priority = *r.Priority
+	}
+
+	return input
+}
+
+type joinCodeResponse struct {
+	ID        int64         `json:"id"`
+	Scope     cluster.Scope `json:"scope"`
+	Priority  int           `json:"priority"`
+	CreatedAt time.Time     `json:"createdAt"`
+	ExpiresAt time.Time     `json:"expiresAt"`
+	UsedAt    *time.Time    `json:"usedAt"`
+	Expired   bool          `json:"expired"`
+}
+
+func newJoinCodeResponse(code store.JoinCode) joinCodeResponse {
+	return joinCodeResponse{
+		ID:        code.ID,
+		Scope:     code.Scope,
+		Priority:  code.Priority,
+		CreatedAt: code.CreatedAt,
+		ExpiresAt: code.ExpiresAt,
+		UsedAt:    code.UsedAt,
+		Expired:   code.Expired(),
+	}
+}
+
+// mintedJoinCodeResponse is the only answer that carries a join code. The code
+// is not stored in a readable form, so a console that loses this response
+// cannot ask for it again and has to mint another.
+type mintedJoinCodeResponse struct {
+	joinCodeResponse
+	Code string `json:"code"`
+}
+
+type joinCodeRequest struct {
+	Scope      *cluster.Scope `json:"scope"`
+	Priority   *int           `json:"priority"`
+	TTLSeconds *int64         `json:"ttlSeconds"`
+}
+
+// peerRequest is the console asking this instance to pair with another, using
+// a code the other instance minted. Scope and Priority are what this side
+// grants the peer; what the peer grants back rides on the code.
+type peerRequest struct {
+	URL      string         `json:"url"`
+	Code     string         `json:"code"`
+	Scope    *cluster.Scope `json:"scope"`
+	Priority *int           `json:"priority"`
+}
+
+type peerResponse struct {
+	Member memberResponse `json:"member"`
+	// GrantedScope is what the peer will let this instance read. It is reported
+	// rather than stored: the peer can narrow it at any time, and a copy here
+	// would quietly go stale.
+	GrantedScope cluster.Scope `json:"grantedScope"`
+	PeerVersion  string        `json:"peerVersion"`
+}
+
+type identityResponse struct {
+	Name       string        `json:"name"`
+	Version    string        `json:"version"`
+	Generation int64         `json:"generation"`
+	Scope      cluster.Scope `json:"scope"`
 }

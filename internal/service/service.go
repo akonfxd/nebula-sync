@@ -12,6 +12,7 @@ import (
 
 	"github.com/lovelaze/nebula-sync/internal/api"
 	"github.com/lovelaze/nebula-sync/internal/config"
+	"github.com/lovelaze/nebula-sync/internal/peer"
 	"github.com/lovelaze/nebula-sync/internal/pihole"
 	"github.com/lovelaze/nebula-sync/internal/pihole/model"
 	"github.com/lovelaze/nebula-sync/internal/schedule"
@@ -114,7 +115,8 @@ func initService(ctx context.Context, configStore *store.Store, conf config.Conf
 			return nil, err
 		}
 
-		service.server = api.NewServer(service.State, configStore, service, conf.API)
+		service.server = api.NewServer(service.State, configStore, service,
+			peer.NewClient(httpClient), conf.API)
 	}
 
 	return service, nil

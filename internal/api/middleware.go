@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/rs/zerolog/log"
 
+	"github.com/lovelaze/nebula-sync/internal/peer"
 	"github.com/lovelaze/nebula-sync/internal/store"
 )
 
@@ -17,13 +18,23 @@ const sessionCookieName = "nebula_session"
 
 type contextKey int
 
-const sessionContextKey contextKey = iota
+const (
+	sessionContextKey contextKey = iota
+	memberContextKey
+)
 
 // sessionFrom returns the session the authentication middleware attached to the request.
 func sessionFrom(ctx context.Context) (*store.Session, bool) {
 	session, ok := ctx.Value(sessionContextKey).(*store.Session)
 
 	return session, ok
+}
+
+// memberFrom returns the cluster member the peer middleware attached to the request.
+func memberFrom(ctx context.Context) (*store.Member, bool) {
+	member, ok := ctx.Value(memberContextKey).(*store.Member)
+
+	return member, ok
 }
 
 // authenticated rejects any request without a live session cookie.
@@ -46,6 +57,43 @@ func (s *Server) authenticated(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionContextKey, session)))
 	})
+}
+
+// peerAuthenticated admits another nebula-sync instance, and only on the
+// credential this instance issued it.
+//
+// It deliberately shares nothing with the console's authentication. A cookie is
+// not accepted here, so a browser that is signed in cannot reach a peer route,
+// and a peer credential is not accepted on the console routes. The two
+// audiences have different threat models: the console needs csrf defences
+// because browsers attach cookies by themselves, while a peer presents a bearer
+// token that nothing attaches for it.
+func (s *Server) peerAuthenticated(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		member, err := s.store.ClusterPeerByToken(r.Context(), bearerToken(r))
+		if err != nil {
+			log.Debug().Str("path", r.URL.Path).Msg("Rejected a peer credential")
+			writeError(w, http.StatusUnauthorized, "peer authentication required")
+
+			return
+		}
+
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), memberContextKey, member)))
+	})
+}
+
+// bearerToken reads the credential out of the Authorization header, returning
+// empty for anything that is not a bearer token. The store refuses an empty
+// credential, so a malformed header fails the same way an unknown one does.
+func bearerToken(r *http.Request) string {
+	header := r.Header.Get("Authorization")
+
+	scheme, token, found := strings.Cut(header, " ")
+	if !found || !strings.EqualFold(scheme, peer.AuthScheme) {
+		return ""
+	}
+
+	return strings.TrimSpace(token)
 }
 
 // adminOnly keeps viewers out of every route that changes something.

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/lovelaze/nebula-sync/internal/cluster"
@@ -20,15 +22,29 @@ var (
 	ErrSelfExists      = errors.New("this instance already has a name in the cluster")
 	ErrInvalidKind     = errors.New("kind must be hosts or cnameRecords")
 	ErrUnreadableValue = errors.New("record does not name anything")
+	ErrMemberURL       = errors.New("url must be http or https and carry a host")
+	// ErrSelfProtected guards the row that names this instance. Deleting it
+	// while peers hold credentials to this address would leave them polling
+	// something that no longer knows who it is; renaming is the supported move.
+	ErrSelfProtected = errors.New("the cluster identity of this instance cannot be deleted")
 )
 
-// Member is one nebula-sync in the cluster, this one included. The token
-// never leaves the store.
+// Member is one nebula-sync in the cluster, this one included. Neither token
+// leaves the store: one of them cannot leave it even in principle, because
+// only its digest was ever written down.
 type Member struct {
-	ID         int64
-	Name       string
-	URL        string
-	HasToken   bool
+	ID   int64
+	Name string
+	URL  string
+	// HasOutboundToken reports that this instance holds a credential to present
+	// when it polls the peer.
+	HasOutboundToken bool
+	// HasInboundToken reports that a credential of the peer's will be accepted
+	// by this instance.
+	HasInboundToken bool
+	// Scope is what the peer may read here, and says nothing about what this
+	// instance accepts from the peer.
+	Scope      cluster.Scope
 	IsSelf     bool
 	Enabled    bool
 	Priority   int
@@ -38,19 +54,32 @@ type Member struct {
 	UpdatedAt  time.Time
 }
 
-// MemberInput is a write to the cluster_member table. A nil Token keeps the
-// stored one.
-type MemberInput struct {
-	Name     string
-	URL      string
-	Token    *string
-	IsSelf   bool
-	Enabled  bool
-	Priority int
+// Paired reports whether trust runs both ways. In a pull mesh one token is
+// never enough: polling the peer and being polled by it are separate
+// credentials, and a half-paired member cannot do both.
+func (m Member) Paired() bool {
+	return m.HasOutboundToken && m.HasInboundToken
 }
 
-const memberColumns = `id, name, url, length(token_enc) > 0, is_self, enabled, priority,
-	generation, last_seen_at, created_at, updated_at`
+// MemberInput is a write to the cluster_member table. The two tokens travel in
+// opposite directions and are kept differently: OutboundToken is what this
+// instance presents when it polls the peer, so it is encrypted and can be read
+// back, while InboundToken is what the peer presents here, so only its digest
+// is stored and it can be verified but never reproduced. A nil token keeps
+// whatever is stored, and so does a nil Scope.
+type MemberInput struct {
+	Name          string
+	URL           string
+	OutboundToken *string
+	InboundToken  *string
+	Scope         *cluster.Scope
+	IsSelf        bool
+	Enabled       bool
+	Priority      int
+}
+
+const memberColumns = `id, name, url, length(token_enc) > 0, length(token_hash) > 0, scope,
+	is_self, enabled, priority, generation, last_seen_at, created_at, updated_at`
 
 // ClusterMembers lists the cluster in the order Merge expects: descending
 // priority, so the first member to claim a name is the one that keeps it.
@@ -83,41 +112,159 @@ func (s *Store) ClusterMembers(ctx context.Context) ([]Member, error) {
 }
 
 func (s *Store) ClusterMember(ctx context.Context, id int64) (*Member, error) {
-	query := `SELECT ` + memberColumns + ` FROM cluster_member WHERE id = ?`
-
-	return scanMember(s.db.QueryRowContext(ctx, query, id))
+	return readMember(ctx, s.db, id)
 }
 
 func (s *Store) CreateClusterMember(ctx context.Context, input MemberInput) (*Member, error) {
-	if err := validateMemberName(input.Name); err != nil {
+	return s.createMember(ctx, s.db, input)
+}
+
+// UpdateClusterMember rewrites a member in place. It is how a peer is disabled,
+// reprioritised, narrowed to fewer kinds or re-keyed, all without the pairing
+// exchange running again.
+func (s *Store) UpdateClusterMember(ctx context.Context, id int64, input MemberInput) (*Member, error) {
+	input, err := normalizeMember(input)
+	if err != nil {
 		return nil, err
 	}
 
-	token := ""
+	current, err := readMember(ctx, s.db, id)
+	if err != nil {
+		return nil, err
+	}
 
-	if input.Token != nil && *input.Token != "" {
-		sealed, err := s.cipher.seal(*input.Token)
-		if err != nil {
-			return nil, err
-		}
+	scope, err := scopePayload(input.Scope, current.Scope)
+	if err != nil {
+		return nil, err
+	}
 
-		token = sealed
+	query := `UPDATE cluster_member SET name = ?, url = ?, scope = ?, enabled = ?, priority = ?,
+		updated_at = ? WHERE id = ?`
+
+	if _, err := s.db.ExecContext(ctx, query, input.Name, input.URL, scope,
+		input.Enabled, input.Priority, formatTime(nowUTC()), id); err != nil {
+		return nil, memberWriteError(err, current.IsSelf)
+	}
+
+	if err := s.setMemberTokens(ctx, s.db, id, input); err != nil {
+		return nil, err
+	}
+
+	return readMember(ctx, s.db, id)
+}
+
+// createMember takes a querier so that pairing can create the member and burn
+// the join code in one transaction.
+func (s *Store) createMember(ctx context.Context, q querier, input MemberInput) (*Member, error) {
+	input, err := normalizeMember(input)
+	if err != nil {
+		return nil, err
+	}
+
+	scope, err := scopePayload(input.Scope, cluster.Scope{})
+	if err != nil {
+		return nil, err
+	}
+
+	outbound, err := s.sealToken(input.OutboundToken)
+	if err != nil {
+		return nil, err
 	}
 
 	now := formatTime(nowUTC())
-	query := `INSERT INTO cluster_member (name, url, token_enc, is_self, enabled, priority, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+	query := `INSERT INTO cluster_member (name, url, token_enc, token_hash, scope, is_self, enabled,
+		priority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-	id, err := insertID(ctx, s.db, query, input.Name, input.URL, token,
-		input.IsSelf, input.Enabled, input.Priority, now, now)
+	id, err := insertID(ctx, q, query, input.Name, input.URL, outbound,
+		digestToken(input.InboundToken), scope, input.IsSelf, input.Enabled, input.Priority, now, now)
 	if err != nil {
 		return nil, memberWriteError(err, input.IsSelf)
 	}
 
-	return s.ClusterMember(ctx, id)
+	return readMember(ctx, q, id)
+}
+
+// setMemberTokens writes whichever credentials the input carries, leaving the
+// others as they are.
+func (s *Store) setMemberTokens(ctx context.Context, q querier, id int64, input MemberInput) error {
+	if input.OutboundToken != nil && *input.OutboundToken != "" {
+		sealed, err := s.cipher.seal(*input.OutboundToken)
+		if err != nil {
+			return err
+		}
+
+		if _, err := q.ExecContext(ctx,
+			`UPDATE cluster_member SET token_enc = ? WHERE id = ?`, sealed, id); err != nil {
+			return fmt.Errorf("write cluster member token: %w", err)
+		}
+	}
+
+	if input.InboundToken != nil && *input.InboundToken != "" {
+		if _, err := q.ExecContext(ctx, `UPDATE cluster_member SET token_hash = ? WHERE id = ?`,
+			hashToken(*input.InboundToken), id); err != nil {
+			return fmt.Errorf("write cluster member token: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func (s *Store) sealToken(token *string) (string, error) {
+	if token == nil || *token == "" {
+		return "", nil
+	}
+
+	return s.cipher.seal(*token)
+}
+
+// digestToken is deliberately not sealToken's twin: the inbound credential is
+// only ever compared, so storing something reversible would be a liability
+// with no use.
+func digestToken(token *string) string {
+	if token == nil || *token == "" {
+		return ""
+	}
+
+	return hashToken(*token)
+}
+
+// scopePayload encodes the scope to store, falling back to the current one when
+// the caller did not ask for a change.
+func scopePayload(requested *cluster.Scope, current cluster.Scope) (string, error) {
+	scope := current
+	if requested != nil {
+		scope = *requested
+	}
+
+	normalized, ok := scope.Normalize()
+	if !ok {
+		return "", ErrInvalidKind
+	}
+
+	payload, err := json.Marshal(normalized)
+	if err != nil {
+		return "", fmt.Errorf("encode cluster scope: %w", err)
+	}
+
+	return string(payload), nil
+}
+
+func readMember(ctx context.Context, q querier, id int64) (*Member, error) {
+	query := `SELECT ` + memberColumns + ` FROM cluster_member WHERE id = ?`
+
+	return scanMember(q.QueryRowContext(ctx, query, id))
 }
 
 func (s *Store) DeleteClusterMember(ctx context.Context, id int64) error {
+	member, err := readMember(ctx, s.db, id)
+	if err != nil {
+		return err
+	}
+
+	if member.IsSelf {
+		return ErrSelfProtected
+	}
+
 	result, err := s.db.ExecContext(ctx, `DELETE FROM cluster_member WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete cluster member: %w", err)
@@ -361,12 +508,23 @@ func marshalValues(values []string) (string, error) {
 	return string(payload), nil
 }
 
-func validateMemberName(name string) error {
-	if name == "" || len(name) > maxMemberNameLength {
-		return ErrMemberName
+// normalizeMember trims the name and settles on one spelling of the url, so
+// that a peer added as "http://hq:8080/" and one polled at "http://hq:8080"
+// are the same row rather than two.
+func normalizeMember(input MemberInput) (MemberInput, error) {
+	input.Name = strings.TrimSpace(input.Name)
+	if input.Name == "" || len(input.Name) > maxMemberNameLength {
+		return input, ErrMemberName
 	}
 
-	return nil
+	parsed, err := url.Parse(strings.TrimSpace(input.URL))
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return input, ErrMemberURL
+	}
+
+	input.URL = strings.TrimSuffix(parsed.String(), "/")
+
+	return input, nil
 }
 
 func memberWriteError(err error, isSelf bool) error {
@@ -384,19 +542,24 @@ func memberWriteError(err error, isSelf bool) error {
 func scanMember(row interface{ Scan(...any) error }) (*Member, error) {
 	var (
 		member           Member
+		scope            string
 		lastSeenAt       sql.NullString
 		created, updated string
 	)
 
-	err := row.Scan(&member.ID, &member.Name, &member.URL, &member.HasToken, &member.IsSelf,
-		&member.Enabled, &member.Priority, &member.Generation, &lastSeenAt,
-		&created, &updated)
+	err := row.Scan(&member.ID, &member.Name, &member.URL, &member.HasOutboundToken,
+		&member.HasInboundToken, &scope, &member.IsSelf, &member.Enabled, &member.Priority,
+		&member.Generation, &lastSeenAt, &created, &updated)
 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrMemberNotFound
 	case err != nil:
 		return nil, fmt.Errorf("read cluster member: %w", err)
+	}
+
+	if err := json.Unmarshal([]byte(scope), &member.Scope); err != nil {
+		return nil, fmt.Errorf("read cluster member scope: %w", err)
 	}
 
 	if member.CreatedAt, err = parseTime(created); err != nil {

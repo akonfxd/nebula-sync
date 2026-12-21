@@ -10,9 +10,22 @@ import (
 )
 
 func memberInput(name string, priority int) MemberInput {
-	token := "token-" + name
+	outbound := "outbound-" + name
+	inbound := "inbound-" + name
 
-	return MemberInput{Name: name, URL: "http://" + name + ".test", Token: &token, Enabled: true, Priority: priority}
+	return MemberInput{
+		Name:          name,
+		URL:           "http://" + name + ".test",
+		OutboundToken: &outbound,
+		InboundToken:  &inbound,
+		Scope:         ptr(cluster.FullScope()),
+		Enabled:       true,
+		Priority:      priority,
+	}
+}
+
+func ptr[T any](value T) *T {
+	return &value
 }
 
 func TestStore_ClusterMembers_areOrderedByDescendingPriority(t *testing.T) {
@@ -33,14 +46,15 @@ func TestStore_ClusterMembers_areOrderedByDescendingPriority(t *testing.T) {
 		[]string{members[0].Name, members[1].Name, members[2].Name})
 }
 
-func TestStore_CreateClusterMember_neverReturnsTheToken(t *testing.T) {
+func TestStore_CreateClusterMember_neverReturnsEitherToken(t *testing.T) {
 	store := openTestStore(t, testDBPath(t), testKeyHex)
 
 	member, err := store.CreateClusterMember(t.Context(), memberInput("hq", 0))
 	require.NoError(t, err)
 
-	assert.True(t, member.HasToken)
-	assert.NotContains(t, member.Name, "token-")
+	assert.True(t, member.HasOutboundToken)
+	assert.True(t, member.HasInboundToken)
+	assert.True(t, member.Paired())
 	assert.Equal(t, "http://hq.test", member.URL)
 }
 
