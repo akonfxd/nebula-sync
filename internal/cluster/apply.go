@@ -1,9 +1,6 @@
 package cluster
 
-// Drift is a record the cluster owns that was changed on the Pi-hole itself.
-// The local edit loses, because the cluster is the source of truth for what it
-// owns, but it is reported so the console can say the record was reverted
-// instead of leaving somebody wondering.
+// Drift is a record the cluster owns that was changed on the Pi-hole itself, and loses.
 type Drift struct {
 	Kind    Kind
 	Name    string
@@ -13,16 +10,11 @@ type Drift struct {
 
 // Result is what Apply decided for one kind.
 type Result struct {
-	// Final is the array to write, foreign records first and merged records
-	// after, so the same inputs always produce the same array.
+	// Final is the array to write, foreign records first and merged records after.
 	Final []string
-	// Footprint is what to remember as this member's own, for the next Apply.
-	// It is the merged set, never Final: Final includes records the cluster
-	// does not own and must not adopt.
+	// Footprint is what to remember as this member's own: the merged set, never Final.
 	Footprint []string
-	// Changed is false when the write would be a no-op. Pi-hole watches
-	// pihole.toml and reloads FTL when it changes, so a cluster that polls
-	// every few minutes must not patch every few minutes.
+	// Changed is false when the write would be a no-op, which would reload FTL for nothing.
 	Changed bool
 	Drift   []Drift
 }
@@ -101,9 +93,7 @@ type clusterClaim struct {
 	value string
 }
 
-// collidesWith reports whether a record left on the Pi-hole claims a name the
-// cluster also claims, which is what a local edit of an owned record looks
-// like once the old value is no longer in the footprint.
+// collidesWith reports whether a record on the Pi-hole claims a name the cluster also claims.
 func collidesWith(kind Kind, claimed map[string]string, value string) (clusterClaim, bool) {
 	for _, name := range kind.Names(value) {
 		if clusterValue, exists := claimed[name]; exists {

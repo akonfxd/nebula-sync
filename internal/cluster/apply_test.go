@@ -63,6 +63,41 @@ func TestApply_revertsALocalEditOfAnOwnedRecordAndReportsIt(t *testing.T) {
 	}, result.Drift[0])
 }
 
+// A record that is on the Pi-hole and in the merged set, with no footprint
+// behind it, is the same record reached from both sides. That happens on the
+// first run after a site joins a cluster that already publishes one of its
+// names, and after a database is restored without its footprint.
+//
+// Read as drift it would be dropped from the foreign half and skipped by the
+// merged half as already taken, leaving an empty array: the record would be
+// deleted on one run and written back on the next, for ever. The second
+// assertion is the one that catches that - a no-op cannot flap.
+func TestApply_adoptsARecordThatIsAlreadyOnThePiHole(t *testing.T) {
+	record := "192.168.0.5 nas.hq.lan"
+
+	result := Apply(KindHosts, []string{record}, nil, []string{record})
+
+	assert.Equal(t, []string{record}, result.Final)
+	assert.False(t, result.Changed, "the array is already right, writing it would reload FTL for nothing")
+	assert.Empty(t, result.Drift, "a record arrived at from both sides was not edited by anybody")
+	assert.Equal(t, []string{record}, result.Footprint, "and it is owned from now on")
+}
+
+// The same thing where the local record genuinely differs is still drift. The
+// adoption above must not become a blanket exemption for any record claiming a
+// name the cluster claims.
+func TestApply_stillRevertsALocalEditThatSharesOnlyAName(t *testing.T) {
+	result := Apply(KindHosts,
+		[]string{"192.168.0.77 nas.hq.lan"},
+		nil,
+		[]string{"192.168.0.5 nas.hq.lan"},
+	)
+
+	assert.Equal(t, []string{"192.168.0.5 nas.hq.lan"}, result.Final)
+	require.Len(t, result.Drift, 1)
+	assert.Equal(t, "192.168.0.77 nas.hq.lan", result.Drift[0].Local)
+}
+
 func TestApply_isANoOpWhenNothingDiffers(t *testing.T) {
 	current := []string{"192.168.0.5 nas.hq.lan", "10.0.1.5 nas.branch.lan"}
 
