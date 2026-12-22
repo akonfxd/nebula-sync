@@ -1,9 +1,6 @@
 package cluster
 
 // Conflict is one record that lost to another member's claim on the same name.
-// It is reported rather than resolved silently: alternating between applies
-// would flap DNS, and a hostname two sites both insist on is usually a
-// mistake somebody needs to see.
 type Conflict struct {
 	Kind    Kind
 	Name    string
@@ -13,16 +10,7 @@ type Conflict struct {
 	Dropped string
 }
 
-// Merge unions contributions into the set every member of the cluster should
-// hold. Because each member publishes its complete owned set, the union is the
-// whole truth: there is nothing to carry forward from a previous merge.
-//
-// Contributions must arrive in descending member priority. When two members
-// claim the same name the earlier one keeps it and the later is returned as a
-// conflict, so the result depends on that order and not on map iteration.
-//
-// Two members publishing the byte-identical record is duplication, not a
-// conflict, and collapses to one entry.
+// Merge unions contributions, which must arrive in descending member priority, into one set.
 func Merge(kind Kind, contributions []Contribution) ([]string, []Conflict) {
 	var (
 		claimedBy = make(map[string]string)
@@ -69,8 +57,7 @@ type claim struct {
 	member string
 }
 
-// firstClaimed reports the first of these names that another member already
-// holds, so a partial overlap between two host records is still a conflict.
+// firstClaimed reports the first of these names another member already holds.
 func firstClaimed(claimedBy map[string]string, names []string) (claim, bool) {
 	for _, name := range names {
 		if owner, taken := claimedBy[name]; taken {
@@ -81,8 +68,7 @@ func firstClaimed(claimedBy map[string]string, names []string) (claim, bool) {
 	return claim{}, false
 }
 
-// keptFor finds the already merged record that claimed a name, so a conflict
-// can report what was kept alongside what was dropped.
+// keptFor finds the merged record that claimed a name, for a conflict to report.
 func keptFor(kind Kind, merged []string, name string) string {
 	for _, value := range merged {
 		for _, candidate := range kind.Names(value) {

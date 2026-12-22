@@ -27,13 +27,20 @@ type Target interface {
 	Sync(ctx context.Context, plan Plan) (*Report, error)
 }
 
-type target struct {
-	Primary pihole.Client
+// ClusterApplier writes the merged cluster records to the primary, as a sync's first step. Nil is fine.
+type ClusterApplier interface {
+	Apply(ctx context.Context, primary pihole.Client) error
 }
 
-func NewTarget(primary pihole.Client) Target {
+type target struct {
+	Primary pihole.Client
+	Cluster ClusterApplier
+}
+
+func NewTarget(primary pihole.Client, clusterApplier ClusterApplier) Target {
 	return &target{
 		Primary: primary,
+		Cluster: clusterApplier,
 	}
 }
 
@@ -73,6 +80,10 @@ func (target *target) Sync(ctx context.Context, plan Plan) (*Report, error) {
 }
 
 func (target *target) syncSteps(ctx context.Context, currentRun *run) error {
+	if err := target.applyCluster(ctx); err != nil {
+		return fmt.Errorf("apply cluster records: %w", err)
+	}
+
 	if err := target.syncTeleporters(ctx, currentRun); err != nil {
 		return fmt.Errorf("sync teleporters: %w", err)
 	}
@@ -88,6 +99,15 @@ func (target *target) syncSteps(ctx context.Context, currentRun *run) error {
 	}
 
 	return nil
+}
+
+// applyCluster merges the cluster's records into the primary before anything is copied from it.
+func (target *target) applyCluster(ctx context.Context) error {
+	if target.Cluster == nil {
+		return nil
+	}
+
+	return target.Cluster.Apply(ctx, target.Primary)
 }
 
 func (target *target) authenticate(ctx context.Context, currentRun *run) error {

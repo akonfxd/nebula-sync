@@ -19,7 +19,7 @@ func TestSync_oneReplicaFailsTheRestContinue(t *testing.T) {
 	broken := piholemock.NewClient(t)
 	healthy := piholemock.NewClient(t)
 
-	target := NewTarget(primary)
+	target := NewTarget(primary, nil)
 
 	primary.EXPECT().PostAuth(mock.Anything).Once().Return(nil)
 	broken.EXPECT().PostAuth(mock.Anything).Once().Return(nil)
@@ -67,7 +67,7 @@ func TestSync_primaryFailureAbortsTheRun(t *testing.T) {
 	primary := piholemock.NewClient(t)
 	replica := piholemock.NewClient(t)
 
-	target := NewTarget(primary)
+	target := NewTarget(primary, nil)
 
 	primary.EXPECT().PostAuth(mock.Anything).Once().Return(nil)
 	replica.EXPECT().PostAuth(mock.Anything).Once().Return(nil)
@@ -94,7 +94,7 @@ func TestSync_replicaAuthFailureIsIsolated(t *testing.T) {
 	broken := piholemock.NewClient(t)
 	healthy := piholemock.NewClient(t)
 
-	target := NewTarget(primary)
+	target := NewTarget(primary, nil)
 
 	primary.EXPECT().PostAuth(mock.Anything).Once().Return(nil)
 	broken.EXPECT().PostAuth(mock.Anything).Return(errors.New("connection refused"))

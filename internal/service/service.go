@@ -12,6 +12,7 @@ import (
 
 	"github.com/lovelaze/nebula-sync/internal/api"
 	"github.com/lovelaze/nebula-sync/internal/config"
+	"github.com/lovelaze/nebula-sync/internal/fleet"
 	"github.com/lovelaze/nebula-sync/internal/peer"
 	"github.com/lovelaze/nebula-sync/internal/pihole"
 	"github.com/lovelaze/nebula-sync/internal/pihole/model"
@@ -25,9 +26,7 @@ import (
 
 const shutdownTimeout = 30 * time.Second
 
-// runtime holds everything a sync needs that the api is allowed to change while
-// the process runs. It is replaced as a whole, so a sync always reads one
-// consistent configuration.
+// runtime holds what the api may change while the process runs, and is replaced whole.
 type runtime struct {
 	target    sync.Target
 	plan      sync.Plan
@@ -49,6 +48,7 @@ type Service struct {
 	scheduler  *schedule.Runner
 	store      *store.Store
 	server     *api.Server
+	fleet      *fleet.Runner
 	httpClient *http.Client
 }
 
@@ -100,14 +100,19 @@ func initService(ctx context.Context, configStore *store.Store, conf config.Conf
 	httpClient := conf.Client.NewHTTPClient()
 	retry.Init(conf.Client)
 
+	// One peer client for the whole process, so every call honours the same timeout and tls.
+	peers := peer.NewClient(httpClient)
+	clusterRunner := fleet.New(configStore, peers)
+
 	service := NewService(
-		sync.NewTarget(pihole.NewClient(conf.Primary, httpClient)),
+		sync.NewTarget(pihole.NewClient(conf.Primary, httpClient), clusterRunner),
 		newPlan(snapshot.Replicas, httpClient),
 		conf,
 		webhook.NewClient(conf.Sync.WebhookSettings),
 	)
 
 	service.store = configStore
+	service.fleet = clusterRunner
 	service.httpClient = httpClient
 
 	if conf.API.Enabled {
@@ -115,15 +120,13 @@ func initService(ctx context.Context, configStore *store.Store, conf config.Conf
 			return nil, err
 		}
 
-		service.server = api.NewServer(service.State, configStore, service,
-			peer.NewClient(httpClient), conf.API)
+		service.server = api.NewServer(service.State, configStore, service, peers, conf.API)
 	}
 
 	return service, nil
 }
 
-// ensureAdmin creates the configured administrator on an empty database, and
-// otherwise points the operator at the bootstrap endpoint.
+// ensureAdmin creates the configured administrator on an empty database.
 func ensureAdmin(ctx context.Context, configStore *store.Store, conf *config.API) error {
 	password, err := conf.AdminSecret()
 	if err != nil {
@@ -174,9 +177,7 @@ func newPlan(replicas []store.Replica, httpClient *http.Client) sync.Plan {
 	return plan
 }
 
-// seedFromEnv fills an empty database from the environment, once. With the api
-// serving there is a console to configure the instances in, so an empty
-// environment is a first run rather than a mistake.
+// seedFromEnv fills an empty database from the environment, once.
 func seedFromEnv(ctx context.Context, configStore *store.Store, hasConsole bool) error {
 	seeded, err := configStore.Seeded(ctx)
 	if err != nil {
@@ -264,8 +265,7 @@ func (service *Service) Run(ctx context.Context) error {
 		return err
 	}
 
-	// Without the console there is nobody to fix a broken configuration, so a
-	// failed first sync still ends the process as it always has.
+	// Without the console there is nobody to fix a broken configuration, so this still exits.
 	if syncErr != nil && service.server == nil {
 		return syncErr
 	}
@@ -286,8 +286,7 @@ func (service *Service) Run(ctx context.Context) error {
 	return nil
 }
 
-// Reload rebuilds the sync plan, the webhook callbacks and the schedule from the
-// stored configuration. It is what makes an api write take effect without a restart.
+// Reload rebuilds the sync plan, the callbacks and the schedule from the stored configuration.
 func (service *Service) Reload(ctx context.Context) error {
 	if service.store == nil {
 		return errors.New("no configuration store attached")
@@ -301,7 +300,7 @@ func (service *Service) Reload(ctx context.Context) error {
 	}
 
 	service.current.Store(&runtime{
-		target:    sync.NewTarget(pihole.NewClient(conf.Primary, service.httpClient)),
+		target:    sync.NewTarget(pihole.NewClient(conf.Primary, service.httpClient), service.fleet),
 		plan:      newPlan(snapshot.Replicas, service.httpClient),
 		conf:      conf,
 		callbacks: []sync.Callback{webhook.NewClient(conf.Sync.WebhookSettings)},
@@ -312,15 +311,35 @@ func (service *Service) Reload(ctx context.Context) error {
 	return service.applySchedule(conf.Sync.Cron)
 }
 
-// configured reports whether there is a primary to sync from. A fresh install
-// has none until somebody adds one in the console.
-func (service *Service) configured() bool {
+// hasPrimary reports whether there is a primary to sync from.
+func (service *Service) hasPrimary() bool {
 	return service.current.Load().conf.Primary.URL != nil
+}
+
+// configured reports whether a run has anything to do: a primary, or peers worth polling.
+func (service *Service) configured(ctx context.Context) bool {
+	return service.hasPrimary() || service.hasPeers(ctx)
+}
+
+// hasPeers asks the database rather than the runtime, which a pairing does not rebuild.
+func (service *Service) hasPeers(ctx context.Context) bool {
+	if service.store == nil {
+		return false
+	}
+
+	count, err := service.store.ClusterPeerCount(ctx)
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to count the cluster peers")
+
+		return false
+	}
+
+	return count > 0
 }
 
 // Sync starts a sync in the background so a slow run does not hold the request open.
 func (service *Service) Sync(ctx context.Context) error {
-	if !service.configured() {
+	if !service.configured(ctx) {
 		return sync.ErrNoPrimary
 	}
 
@@ -385,7 +404,7 @@ func (service *Service) scheduledSync() {
 
 // syncOnce runs a sync and waits for it, refusing to overlap with another one.
 func (service *Service) syncOnce(ctx context.Context, source string) error {
-	if !service.configured() {
+	if !service.configured(ctx) {
 		return sync.ErrNoPrimary
 	}
 
@@ -402,6 +421,14 @@ func (service *Service) runSync(ctx context.Context, source string) error {
 	current := service.current.Load()
 	started := time.Now()
 
+	service.pollCluster(ctx)
+
+	if !service.hasPrimary() {
+		log.Info().Msg("No primary is configured, the cluster poll was the whole run")
+
+		return nil
+	}
+
 	report, err := current.target.Sync(ctx, current.plan)
 
 	service.State.Record(report, err)
@@ -413,6 +440,42 @@ func (service *Service) runSync(ctx context.Context, source string) error {
 	}
 
 	return err
+}
+
+// pollCluster reads every peer before the sync, and never fails a run.
+func (service *Service) pollCluster(ctx context.Context) {
+	reports, err := service.fleet.Poll(ctx)
+	if err != nil {
+		log.Error().Err(err).Msg("Failed to read the cluster")
+
+		return
+	}
+
+	if len(reports) == 0 {
+		return
+	}
+
+	reached := 0
+
+	for _, report := range reports {
+		if report.Err != nil {
+			log.Warn().Err(report.Err).
+				Str("member", report.Member).
+				Str("url", report.URL).
+				Msg("Could not read a cluster member, keeping its last known records")
+
+			continue
+		}
+
+		reached++
+
+		log.Debug().
+			Str("member", report.Member).
+			Int64("generation", report.Generation).
+			Msg("Read a cluster member")
+	}
+
+	log.Info().Int("reached", reached).Int("members", len(reports)).Msg("Polled the cluster")
 }
 
 func (service *Service) recordRun(

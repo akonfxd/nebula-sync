@@ -1,15 +1,9 @@
-// Package cluster merges the records that nebula-sync instances on separate
-// networks share with each other.
-//
-// Nothing here talks to a database, a Pi-hole or a peer. The whole of the
-// cluster's correctness is in Merge and Apply, so both are pure functions over
-// the record values Pi-hole itself stores.
+// Package cluster merges the records that nebula-sync instances on separate networks share.
 package cluster
 
 import "strings"
 
-// Kind is a class of record that members share. Only keys Pi-hole holds as an
-// array of strings can be merged, which is what limits this to two.
+// Kind is a class of record that members share, limited to keys Pi-hole holds as string arrays.
 type Kind string
 
 const (
@@ -47,13 +41,7 @@ func (k Kind) Valid() bool {
 	return false
 }
 
-// Names returns the DNS names a record claims, lowercased because DNS names
-// are case-insensitive while the stored value keeps whatever case it was
-// written in. A record no member can own - malformed, or missing a name -
-// returns nothing, and callers skip it rather than guess.
-//
-// A host record may carry several names for one address, so two records
-// conflict when their name sets overlap at all, not only when they match.
+// Names returns the DNS names a record claims, lowercased; a record no member can own returns none.
 func (k Kind) Names(value string) []string {
 	switch k {
 	case KindHosts:
@@ -96,10 +84,7 @@ func lowerAll(values []string) []string {
 	return out
 }
 
-// Contribution is everything one member published for one kind. A member
-// always publishes its complete owned set, so a contribution that shrinks is
-// how a deletion travels: there are no tombstones, and a consumer replaces a
-// member's slice whole rather than diffing it.
+// Contribution is one member's complete published set for one kind.
 type Contribution struct {
 	Member     string
 	Generation int64

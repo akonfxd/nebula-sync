@@ -23,27 +23,20 @@ var (
 	ErrInvalidKind     = errors.New("kind must be hosts or cnameRecords")
 	ErrUnreadableValue = errors.New("record does not name anything")
 	ErrMemberURL       = errors.New("url must be http or https and carry a host")
-	// ErrSelfProtected guards the row that names this instance. Deleting it
-	// while peers hold credentials to this address would leave them polling
-	// something that no longer knows who it is; renaming is the supported move.
+	// ErrSelfProtected guards the row that names this instance against deletion.
 	ErrSelfProtected = errors.New("the cluster identity of this instance cannot be deleted")
 )
 
-// Member is one nebula-sync in the cluster, this one included. Neither token
-// leaves the store: one of them cannot leave it even in principle, because
-// only its digest was ever written down.
+// Member is one nebula-sync in the cluster, this one included. Neither token leaves the store.
 type Member struct {
 	ID   int64
 	Name string
 	URL  string
-	// HasOutboundToken reports that this instance holds a credential to present
-	// when it polls the peer.
+	// HasOutboundToken reports a credential to present when polling the peer.
 	HasOutboundToken bool
-	// HasInboundToken reports that a credential of the peer's will be accepted
-	// by this instance.
+	// HasInboundToken reports a credential of the peer's that this instance accepts.
 	HasInboundToken bool
-	// Scope is what the peer may read here, and says nothing about what this
-	// instance accepts from the peer.
+	// Scope is what the peer may read here, not what this instance accepts from it.
 	Scope      cluster.Scope
 	IsSelf     bool
 	Enabled    bool
@@ -54,19 +47,12 @@ type Member struct {
 	UpdatedAt  time.Time
 }
 
-// Paired reports whether trust runs both ways. In a pull mesh one token is
-// never enough: polling the peer and being polled by it are separate
-// credentials, and a half-paired member cannot do both.
+// Paired reports whether trust runs both ways, which takes both credentials.
 func (m Member) Paired() bool {
 	return m.HasOutboundToken && m.HasInboundToken
 }
 
-// MemberInput is a write to the cluster_member table. The two tokens travel in
-// opposite directions and are kept differently: OutboundToken is what this
-// instance presents when it polls the peer, so it is encrypted and can be read
-// back, while InboundToken is what the peer presents here, so only its digest
-// is stored and it can be verified but never reproduced. A nil token keeps
-// whatever is stored, and so does a nil Scope.
+// MemberInput is a write to the cluster_member table; a nil token or Scope keeps what is stored.
 type MemberInput struct {
 	Name          string
 	URL           string
@@ -81,8 +67,7 @@ type MemberInput struct {
 const memberColumns = `id, name, url, length(token_enc) > 0, length(token_hash) > 0, scope,
 	is_self, enabled, priority, generation, last_seen_at, created_at, updated_at`
 
-// ClusterMembers lists the cluster in the order Merge expects: descending
-// priority, so the first member to claim a name is the one that keeps it.
+// ClusterMembers lists the cluster in the descending priority Merge expects.
 func (s *Store) ClusterMembers(ctx context.Context) ([]Member, error) {
 	query := `SELECT ` + memberColumns + ` FROM cluster_member ORDER BY priority DESC, id`
 
@@ -119,9 +104,7 @@ func (s *Store) CreateClusterMember(ctx context.Context, input MemberInput) (*Me
 	return s.createMember(ctx, s.db, input)
 }
 
-// UpdateClusterMember rewrites a member in place. It is how a peer is disabled,
-// reprioritised, narrowed to fewer kinds or re-keyed, all without the pairing
-// exchange running again.
+// UpdateClusterMember rewrites a member in place, without pairing again.
 func (s *Store) UpdateClusterMember(ctx context.Context, id int64, input MemberInput) (*Member, error) {
 	input, err := normalizeMember(input)
 	if err != nil {
@@ -153,8 +136,7 @@ func (s *Store) UpdateClusterMember(ctx context.Context, id int64, input MemberI
 	return readMember(ctx, s.db, id)
 }
 
-// createMember takes a querier so that pairing can create the member and burn
-// the join code in one transaction.
+// createMember takes a querier so pairing can create the member and burn the code in one transaction.
 func (s *Store) createMember(ctx context.Context, q querier, input MemberInput) (*Member, error) {
 	input, err := normalizeMember(input)
 	if err != nil {
@@ -184,8 +166,7 @@ func (s *Store) createMember(ctx context.Context, q querier, input MemberInput) 
 	return readMember(ctx, q, id)
 }
 
-// setMemberTokens writes whichever credentials the input carries, leaving the
-// others as they are.
+// setMemberTokens writes whichever credentials the input carries.
 func (s *Store) setMemberTokens(ctx context.Context, q querier, id int64, input MemberInput) error {
 	if input.OutboundToken != nil && *input.OutboundToken != "" {
 		sealed, err := s.cipher.seal(*input.OutboundToken)
@@ -217,9 +198,7 @@ func (s *Store) sealToken(token *string) (string, error) {
 	return s.cipher.seal(*token)
 }
 
-// digestToken is deliberately not sealToken's twin: the inbound credential is
-// only ever compared, so storing something reversible would be a liability
-// with no use.
+// digestToken is deliberately not sealToken's twin: an inbound credential is only ever compared.
 func digestToken(token *string) string {
 	if token == nil || *token == "" {
 		return ""
@@ -228,8 +207,7 @@ func digestToken(token *string) string {
 	return hashToken(*token)
 }
 
-// scopePayload encodes the scope to store, falling back to the current one when
-// the caller did not ask for a change.
+// scopePayload encodes the scope to store, falling back to the current one.
 func scopePayload(requested *cluster.Scope, current cluster.Scope) (string, error) {
 	scope := current
 	if requested != nil {
@@ -282,10 +260,7 @@ func (s *Store) DeleteClusterMember(ctx context.Context, id int64) error {
 	return nil
 }
 
-// ClusterRecords is what this member owns and publishes for one kind. It is
-// deliberately not read back from a Pi-hole: after a merge the Pi-hole holds
-// every other member's records too, and a member that re-derived its own set
-// from there would republish its peers' records as its own.
+// ClusterRecords is what this member owns and publishes for one kind, never read from a Pi-hole.
 func (s *Store) ClusterRecords(ctx context.Context, kind cluster.Kind) ([]string, error) {
 	if !kind.Valid() {
 		return nil, ErrInvalidKind
@@ -318,8 +293,7 @@ func (s *Store) ClusterRecords(ctx context.Context, kind cluster.Kind) ([]string
 	return values, nil
 }
 
-// AddClusterRecord stores a record this member owns. A value Pi-hole would not
-// read as a record is refused here rather than silently skipped at merge time.
+// AddClusterRecord stores a record this member owns; one already there is no error and no change.
 func (s *Store) AddClusterRecord(ctx context.Context, kind cluster.Kind, value string) error {
 	if !kind.Valid() {
 		return ErrInvalidKind
@@ -333,15 +307,17 @@ func (s *Store) AddClusterRecord(ctx context.Context, kind cluster.Kind, value s
 	query := `INSERT INTO cluster_record (kind, value, enabled, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?)`
 
-	if _, err := s.db.ExecContext(ctx, query, string(kind), value, true, now, now); err != nil {
-		if isUniqueViolation(err) {
-			return nil
+	return s.changeClusterRecord(ctx, "add cluster record", func(q querier) (bool, error) {
+		if _, err := q.ExecContext(ctx, query, string(kind), value, true, now, now); err != nil {
+			if isUniqueViolation(err) {
+				return false, nil
+			}
+
+			return false, fmt.Errorf("add cluster record: %w", err)
 		}
 
-		return fmt.Errorf("add cluster record: %w", err)
-	}
-
-	return nil
+		return true, nil
+	})
 }
 
 func (s *Store) DeleteClusterRecord(ctx context.Context, kind cluster.Kind, value string) error {
@@ -350,16 +326,61 @@ func (s *Store) DeleteClusterRecord(ctx context.Context, kind cluster.Kind, valu
 	}
 
 	query := `DELETE FROM cluster_record WHERE kind = ? AND value = ?`
-	if _, err := s.db.ExecContext(ctx, query, string(kind), value); err != nil {
-		return fmt.Errorf("delete cluster record: %w", err)
+
+	return s.changeClusterRecord(ctx, "delete cluster record", func(q querier) (bool, error) {
+		result, err := q.ExecContext(ctx, query, string(kind), value)
+		if err != nil {
+			return false, fmt.Errorf("delete cluster record: %w", err)
+		}
+
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return false, fmt.Errorf("delete cluster record: %w", err)
+		}
+
+		return affected > 0, nil
+	})
+}
+
+// changeClusterRecord writes a record and moves the generation with it, in one transaction.
+func (s *Store) changeClusterRecord(ctx context.Context, what string, write func(querier) (bool, error)) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	changed, err := write(tx)
+	if err != nil || !changed {
+		return err
+	}
+
+	if err := bumpClusterGeneration(ctx, tx); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
 	}
 
 	return nil
 }
 
-// ClusterContributions returns what every enabled member last published for a
-// kind, in descending priority so Merge resolves a contested name the same way
-// on every run.
+// bumpClusterGeneration marks this instance's published set as changed, if it has an identity.
+func bumpClusterGeneration(ctx context.Context, q querier) error {
+	query := `UPDATE cluster_member SET generation = generation + 1, updated_at = ? WHERE is_self = ?`
+
+	if _, err := q.ExecContext(ctx, query, formatTime(nowUTC()), true); err != nil {
+		return fmt.Errorf("bump cluster generation: %w", err)
+	}
+
+	return nil
+}
+
+// ClusterContributions returns what every enabled member last published, in descending priority.
 func (s *Store) ClusterContributions(ctx context.Context, kind cluster.Kind) ([]cluster.Contribution, error) {
 	if !kind.Valid() {
 		return nil, ErrInvalidKind
@@ -404,9 +425,7 @@ func (s *Store) ClusterContributions(ctx context.Context, kind cluster.Kind) ([]
 	return contributions, nil
 }
 
-// SaveClusterContribution replaces a member's slice whole. A member publishes
-// its complete owned set every generation, so there is nothing to merge into
-// what was stored before.
+// SaveClusterContribution replaces a member's slice whole.
 func (s *Store) SaveClusterContribution(
 	ctx context.Context,
 	memberID int64,
@@ -442,9 +461,7 @@ func (s *Store) SaveClusterContribution(
 	return nil
 }
 
-// ClusterFootprint is what this instance last wrote to its own primary for a
-// kind. Ownership cannot be recorded in the Pi-hole - a record array is bare
-// strings with no room for a marker - so it is remembered here instead.
+// ClusterFootprint is what this instance last wrote to its own primary for a kind.
 func (s *Store) ClusterFootprint(ctx context.Context, kind cluster.Kind) ([]string, error) {
 	if !kind.Valid() {
 		return nil, ErrInvalidKind
@@ -493,8 +510,7 @@ func (s *Store) SaveClusterFootprint(ctx context.Context, kind cluster.Kind, val
 	return nil
 }
 
-// marshalValues keeps an empty footprint as [] rather than null, so a reader
-// never has to tell the two apart.
+// marshalValues keeps an empty footprint as [] rather than null.
 func marshalValues(values []string) (string, error) {
 	if values == nil {
 		values = []string{}
@@ -508,9 +524,7 @@ func marshalValues(values []string) (string, error) {
 	return string(payload), nil
 }
 
-// normalizeMember trims the name and settles on one spelling of the url, so
-// that a peer added as "http://hq:8080/" and one polled at "http://hq:8080"
-// are the same row rather than two.
+// normalizeMember trims the name and settles on one spelling of the url.
 func normalizeMember(input MemberInput) (MemberInput, error) {
 	input.Name = strings.TrimSpace(input.Name)
 	if input.Name == "" || len(input.Name) > maxMemberNameLength {

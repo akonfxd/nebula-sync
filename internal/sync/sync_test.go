@@ -128,7 +128,7 @@ func TestTarget_Sync_full(t *testing.T) {
 	primary := piholemock.NewClient(t)
 	replica := piholemock.NewClient(t)
 
-	target := NewTarget(primary)
+	target := NewTarget(primary, nil)
 
 	primary.EXPECT().PostAuth(mock.Anything).Once().Return(nil)
 	replica.EXPECT().PostAuth(mock.Anything).Once().Return(nil)
@@ -161,7 +161,7 @@ func TestTarget_Sync_selective(t *testing.T) {
 	primary := piholemock.NewClient(t)
 	replica := piholemock.NewClient(t)
 
-	target := NewTarget(primary)
+	target := NewTarget(primary, nil)
 
 	profile := selectiveProfile("edge", newFullSyncConfigSettings(), newFullSyncGravitySettings())
 	profile.RunGravity = true
@@ -197,7 +197,7 @@ func TestTarget_Sync_perReplicaProfiles(t *testing.T) {
 	everything := piholemock.NewClient(t)
 	dnsOnly := piholemock.NewClient(t)
 
-	target := NewTarget(primary)
+	target := NewTarget(primary, nil)
 
 	configResponse := populatedConfigResponse()
 
