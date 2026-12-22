@@ -162,3 +162,160 @@ export interface Schema {
   instanceRoles: InstanceRole[];
   passwordMinLength: number;
 }
+
+// The cluster. Everything below is served under /cluster and shown on the
+// Advanced tab, which a single site install never has to open.
+
+export type RecordKind = 'hosts' | 'cnameRecords';
+
+export interface ClusterSelf {
+  /** False on an instance that has never been named: a single site, not a fault. */
+  configured: boolean;
+  name: string;
+  url: string;
+  generation: number;
+}
+
+export interface Member {
+  id: number;
+  name: string;
+  url: string;
+  /** What this peer may read here. */
+  scope: RecordKind[];
+  /** What this instance takes from it, which the peer neither sets nor sees. */
+  accept: RecordKind[];
+  paired: boolean;
+  canPoll: boolean;
+  canBePolled: boolean;
+  isSelf: boolean;
+  enabled: boolean;
+  /** Computed against the configured threshold at the moment of the request. */
+  stale: boolean;
+  priority: number;
+  generation: number;
+  lastSeenAt: string | null;
+  updatedAt: string;
+}
+
+export interface MemberInput {
+  name: string;
+  url: string;
+  scope?: RecordKind[];
+  accept?: RecordKind[];
+  enabled?: boolean;
+  priority?: number;
+}
+
+export interface JoinCode {
+  id: number;
+  scope: RecordKind[];
+  priority: number;
+  createdAt: string;
+  expiresAt: string;
+  usedAt: string | null;
+  expired: boolean;
+}
+
+/** The code itself is shown once, on the response that minted it. */
+export interface MintedJoinCode extends JoinCode {
+  code: string;
+}
+
+/** What a peer answered when asked who it is, with the credential held for it. */
+export interface Identity {
+  name: string;
+  version: string;
+  generation: number;
+  scope: RecordKind[];
+}
+
+export interface PeerResult {
+  member: Member;
+  grantedScope: RecordKind[];
+  peerVersion: string;
+}
+
+export interface ClusterSettings {
+  staleAfterMinutes: number;
+}
+
+export interface ClusterRecords {
+  records: Record<RecordKind, string[]>;
+}
+
+export interface PrimaryRecord {
+  value: string;
+  owned: boolean;
+}
+
+export interface PrimaryRecords {
+  records: Record<RecordKind, PrimaryRecord[]>;
+}
+
+export interface ImportReport {
+  imported: number;
+  skipped: number;
+}
+
+export interface Conflict {
+  kind: RecordKind;
+  name: string;
+  winner: string;
+  loser: string;
+  kept: string;
+  dropped: string;
+}
+
+/** One site on the fleet dashboard: this one read now, every other as it last reported. */
+export interface FleetSite {
+  memberId: number;
+  name: string;
+  url: string;
+  isSelf: boolean;
+  enabled: boolean;
+  paired: boolean;
+  stale: boolean;
+  /** Empty on a peer that has not answered yet. */
+  version: string;
+  generation: number;
+  /** How many other sites that one polls, which is how a mesh reads as a mesh. */
+  peers: number;
+  published: Partial<Record<RecordKind, number>>;
+  run: FleetRun | null;
+  /** Null on this site, read now, and on a peer that has never answered. */
+  reportedAt: string | null;
+}
+
+/** A site's last sync, the only part of a run that crosses the cluster. */
+export interface FleetRun {
+  at: string;
+  durationMs: number;
+  source: string;
+  success: boolean;
+  error: string;
+  replicas: number;
+  failed: number;
+}
+
+export interface Fleet {
+  configured: boolean;
+  sites: FleetSite[];
+}
+
+export type ClusterEventType = 'conflict' | 'drift';
+
+/** A conflict or a drift an apply saw, counted rather than repeated. */
+export interface ClusterEvent {
+  id: number;
+  type: ClusterEventType;
+  kind: RecordKind;
+  name: string;
+  /** Member names on a conflict, empty on a drift: a drift lost to the cluster. */
+  winner: string;
+  loser: string;
+  kept: string;
+  dropped: string;
+  occurrences: number;
+  firstAt: string;
+  lastAt: string;
+}

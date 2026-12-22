@@ -1,9 +1,24 @@
 import type {
+  ClusterEvent,
+  ClusterRecords,
+  ClusterSelf,
+  ClusterSettings,
+  Conflict,
+  Fleet,
+  Identity,
+  ImportReport,
   Info,
   Instance,
   InstanceInput,
+  JoinCode,
+  Member,
+  MemberInput,
+  MintedJoinCode,
+  PeerResult,
+  PrimaryRecords,
   Profile,
   ProfileInput,
+  RecordKind,
   Role,
   Run,
   Schedule,
@@ -124,6 +139,45 @@ export const api = {
   updateProfile: (id: number, input: ProfileInput) =>
     request<Profile>('PUT', `/profiles/${id}`, input),
   deleteProfile: (id: number) => request<void>('DELETE', `/profiles/${id}`),
+
+  // The cluster. Everything here is reached from the Advanced tab.
+  clusterSelf: () => request<ClusterSelf>('GET', '/cluster/self'),
+  nameSelf: (name: string, url: string) =>
+    request<ClusterSelf>('PUT', '/cluster/self', { name, url }),
+
+  members: () => request<Member[]>('GET', '/cluster/members'),
+  updateMember: (id: number, input: MemberInput) =>
+    request<Member>('PUT', `/cluster/members/${id}`, input),
+  deleteMember: (id: number) => request<void>('DELETE', `/cluster/members/${id}`),
+  checkMember: (id: number) => request<Identity>('POST', `/cluster/members/${id}/check`),
+
+  joinCodes: () => request<JoinCode[]>('GET', '/cluster/join-codes'),
+  createJoinCode: (scope: RecordKind[], priority: number) =>
+    request<MintedJoinCode>('POST', '/cluster/join-codes', { scope, priority }),
+  deleteJoinCode: (id: number) => request<void>('DELETE', `/cluster/join-codes/${id}`),
+  pairWithPeer: (url: string, code: string, scope: RecordKind[], priority: number) =>
+    request<PeerResult>('POST', '/cluster/peers', { url, code, scope, priority }),
+
+  clusterSettings: () => request<ClusterSettings>('GET', '/cluster/settings'),
+  setClusterSettings: (staleAfterMinutes: number) =>
+    request<ClusterSettings>('PUT', '/cluster/settings', { staleAfterMinutes }),
+
+  clusterRecords: () => request<ClusterRecords>('GET', '/cluster/records'),
+  addClusterRecord: (kind: RecordKind, value: string) =>
+    request<ClusterRecords>('POST', '/cluster/records', { kind, value }),
+  // The value goes in the query: a host record carries spaces and a cname
+  // record carries commas, and neither survives a path segment.
+  deleteClusterRecord: (kind: RecordKind, value: string) =>
+    request<void>(
+      'DELETE',
+      `/cluster/records?kind=${encodeURIComponent(kind)}&value=${encodeURIComponent(value)}`,
+    ),
+  primaryRecords: () => request<PrimaryRecords>('GET', '/cluster/primary-records'),
+  importRecords: () => request<ImportReport>('POST', '/cluster/records/import'),
+  conflicts: () => request<Conflict[]>('GET', '/cluster/conflicts'),
+  fleet: () => request<Fleet>('GET', '/cluster/status'),
+  clusterEvents: () => request<ClusterEvent[]>('GET', '/cluster/events'),
+  clearClusterEvents: () => request<void>('DELETE', '/cluster/events'),
 
   users: () => request<User[]>('GET', '/users'),
   createUser: (username: string, password: string, role: Role) =>

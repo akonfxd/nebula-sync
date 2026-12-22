@@ -9,6 +9,7 @@
     { page: 'dashboard', label: 'Dashboard' },
     { page: 'instances', label: 'Instances' },
     { page: 'profiles', label: 'Profiles' },
+    { page: 'advanced', label: 'Advanced' },
     { page: 'users', label: 'Users', adminOnly: true },
     { page: 'account', label: 'Account' },
   ];

@@ -4,6 +4,7 @@
   import Toasts from './components/Toasts.svelte';
   import { app } from './lib/app.svelte';
   import Account from './views/Account.svelte';
+  import Advanced from './views/Advanced.svelte';
   import Dashboard from './views/Dashboard.svelte';
   import Instances from './views/Instances.svelte';
   import Profiles from './views/Profiles.svelte';
@@ -28,6 +29,8 @@
       <Instances />
     {:else if app.page === 'profiles'}
       <Profiles />
+    {:else if app.page === 'advanced'}
+      <Advanced />
     {:else if app.page === 'users' && app.admin}
       <Users />
     {:else}

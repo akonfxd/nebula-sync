@@ -1,9 +1,9 @@
 import { api, ApiError } from './api';
 import type { Schema, User } from './types';
 
-export type Page = 'dashboard' | 'instances' | 'profiles' | 'users' | 'account';
+export type Page = 'dashboard' | 'instances' | 'profiles' | 'advanced' | 'users' | 'account';
 
-const pages: Page[] = ['dashboard', 'instances', 'profiles', 'users', 'account'];
+const pages: Page[] = ['dashboard', 'instances', 'profiles', 'advanced', 'users', 'account'];
 
 export interface Toast {
   id: number;
