@@ -52,6 +52,7 @@ var (
 		store.ErrMemberURL,
 		store.ErrInvalidKind,
 		store.ErrUnreadableValue,
+		store.ErrStaleAfter,
 		errUnknownGravityTable,
 		errUnknownSection,
 		errUnknownFilter,

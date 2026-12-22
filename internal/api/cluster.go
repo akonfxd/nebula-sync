@@ -65,9 +65,16 @@ func (s *Server) clusterMembersHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	staleAfter, err := s.store.ClusterStaleAfter(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+
+		return
+	}
+
 	responses := make([]memberResponse, 0, len(members))
 	for _, member := range members {
-		responses = append(responses, newMemberResponse(member))
+		responses = append(responses, newMemberResponse(member, staleAfter))
 	}
 
 	writeJSON(w, http.StatusOK, responses)
