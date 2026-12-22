@@ -3,8 +3,10 @@ package fleet
 import (
 	"context"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -28,6 +30,8 @@ type fakePeers struct {
 	failures  map[string]error
 	presented map[string]string
 	calls     []string
+	statuses  map[string]*peer.Status
+	statusErr map[string]error
 }
 
 func newFakePeers() *fakePeers {
@@ -35,7 +39,24 @@ func newFakePeers() *fakePeers {
 		answers:   map[string]*peer.Records{},
 		failures:  map[string]error{},
 		presented: map[string]string{},
+		statuses:  map[string]*peer.Status{},
+		statusErr: map[string]error{},
 	}
+}
+
+// Status answers nothing unless a test says otherwise, which stands in for the
+// older peer that has no such route: the records still arrived.
+func (p *fakePeers) Status(_ context.Context, baseURL, _ string) (*peer.Status, error) {
+	if err, failed := p.statusErr[baseURL]; failed {
+		return nil, err
+	}
+
+	status, known := p.statuses[baseURL]
+	if !known {
+		return nil, &peer.Error{Status: http.StatusNotFound, Message: "no such endpoint"}
+	}
+
+	return status, nil
 }
 
 func (p *fakePeers) Records(_ context.Context, baseURL, token string) (*peer.Records, error) {
@@ -138,13 +159,49 @@ func addPeer(t *testing.T, configStore *store.Store, name string, priority int) 
 
 // primaryWith builds a configuration response shaped the way Pi-hole sends one:
 // the record arrays arrive as []any of strings, not as []string.
-func primaryWith(hosts, cnames []string) *model.ConfigResponse {
-	return &model.ConfigResponse{Config: map[string]any{
+// primaryWith is what a Pi-hole answers GET /config?detailed=true with: every
+// key wrapped in its value and its flags.
+func primaryWith(hosts, cnames []string) *model.ConfigDetails {
+	return &model.ConfigDetails{Config: map[string]any{
+		config.SectionDNS: map[string]any{
+			string(cluster.KindHosts):        detailed(anySlice(hosts), false),
+			string(cluster.KindCNAMERecords): detailed(anySlice(cnames), false),
+		},
+	}}
+}
+
+// primaryPinning is the same, with one kind marked as set by an FTLCONF_
+// variable, which is how Pi-hole says it will refuse to change it.
+func primaryPinning(pinned cluster.Kind, hosts, cnames []string) *model.ConfigDetails {
+	values := map[cluster.Kind][]any{
+		cluster.KindHosts:        anySlice(hosts),
+		cluster.KindCNAMERecords: anySlice(cnames),
+	}
+
+	section := map[string]any{}
+	for kind, value := range values {
+		section[string(kind)] = detailed(value, kind == pinned)
+	}
+
+	return &model.ConfigDetails{Config: map[string]any{config.SectionDNS: section}}
+}
+
+// primaryPlain is a Pi-hole that ignored the detailed parameter and answered
+// with bare values instead of objects.
+func primaryPlain(hosts, cnames []string) *model.ConfigDetails {
+	return &model.ConfigDetails{Config: map[string]any{
 		config.SectionDNS: map[string]any{
 			string(cluster.KindHosts):        anySlice(hosts),
 			string(cluster.KindCNAMERecords): anySlice(cnames),
 		},
 	}}
+}
+
+func detailed(value any, envVar bool) map[string]any {
+	return map[string]any{
+		"value": value,
+		"flags": map[string]any{"env_var": envVar, "restart_dnsmasq": false},
+	}
 }
 
 func anySlice(values []string) []any {
@@ -394,7 +451,7 @@ func TestApply_writesTheMergedSetAndRemembersIt(t *testing.T) {
 	var written *model.PatchConfigRequest
 
 	primary := piholemock.NewClient(t)
-	primary.EXPECT().GetConfig(mock.Anything).Once().Return(primaryWith(nil, nil), nil)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().Return(primaryWith(nil, nil), nil)
 	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).
 		Run(func(_ context.Context, request *model.PatchConfigRequest) { written = request }).
 		Once().Return(nil)
@@ -423,7 +480,7 @@ func TestApply_writesNothingWhenThePiHoleAlreadyAgrees(t *testing.T) {
 		[]string{"10.0.0.1 nas.hq.lan"}))
 
 	primary := piholemock.NewClient(t)
-	primary.EXPECT().GetConfig(mock.Anything).Once().
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
 		Return(primaryWith([]string{"10.0.0.1 nas.hq.lan"}, nil), nil)
 
 	require.NoError(t, New(configStore, newFakePeers()).Apply(t.Context(), primary))
@@ -445,7 +502,7 @@ func TestApply_doesNotRewriteAnArrayThatOnlyDiffersInOrder(t *testing.T) {
 		[]string{"10.0.0.1 a.hq.lan", "10.0.0.2 b.hq.lan"}))
 
 	primary := piholemock.NewClient(t)
-	primary.EXPECT().GetConfig(mock.Anything).Once().
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
 		Return(primaryWith([]string{"10.0.0.2 b.hq.lan", "10.0.0.1 a.hq.lan"}, nil), nil)
 
 	require.NoError(t, New(configStore, newFakePeers()).Apply(t.Context(), primary))
@@ -466,7 +523,7 @@ func TestApply_keepsAHandAddedRecordAndRemovesOneItNoLongerPublishes(t *testing.
 	var written *model.PatchConfigRequest
 
 	primary := piholemock.NewClient(t)
-	primary.EXPECT().GetConfig(mock.Anything).Once().Return(
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().Return(
 		primaryWith([]string{"10.0.0.9 retired.hq.lan", "192.168.1.5 printer.local"}, nil), nil)
 	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).
 		Run(func(_ context.Context, request *model.PatchConfigRequest) { written = request }).
@@ -488,7 +545,7 @@ func TestApply_adoptsARecordItDidNotHaveToWrite(t *testing.T) {
 	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
 
 	primary := piholemock.NewClient(t)
-	primary.EXPECT().GetConfig(mock.Anything).Once().
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
 		Return(primaryWith([]string{"10.0.0.1 nas.hq.lan"}, nil), nil)
 
 	require.NoError(t, New(configStore, newFakePeers()).Apply(t.Context(), primary))
@@ -513,7 +570,7 @@ func TestApply_patchesBothKindsInOneRequest(t *testing.T) {
 	var written *model.PatchConfigRequest
 
 	primary := piholemock.NewClient(t)
-	primary.EXPECT().GetConfig(mock.Anything).Once().
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
 		Return(primaryWith(nil, []string{"vpn.hq.lan,gw.hq.lan"}), nil)
 	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).
 		Run(func(_ context.Context, request *model.PatchConfigRequest) { written = request }).
@@ -538,8 +595,8 @@ func TestApply_refusesToWriteWhenThePrimaryDoesNotReportItsDNS(t *testing.T) {
 	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
 
 	primary := piholemock.NewClient(t)
-	primary.EXPECT().GetConfig(mock.Anything).Once().
-		Return(&model.ConfigResponse{Config: map[string]any{}}, nil)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
+		Return(&model.ConfigDetails{Config: map[string]any{}}, nil)
 
 	err := New(configStore, newFakePeers()).Apply(t.Context(), primary)
 
@@ -551,9 +608,9 @@ func TestApply_refusesARecordArrayThatIsNotAnArrayOfStrings(t *testing.T) {
 	configStore := hqStore(t)
 
 	primary := piholemock.NewClient(t)
-	primary.EXPECT().GetConfig(mock.Anything).Once().Return(&model.ConfigResponse{
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().Return(&model.ConfigDetails{
 		Config: map[string]any{config.SectionDNS: map[string]any{
-			string(cluster.KindHosts): "10.0.0.1 nas.hq.lan",
+			string(cluster.KindHosts): detailed("10.0.0.1 nas.hq.lan", false),
 		}},
 	}, nil)
 
@@ -578,7 +635,7 @@ func TestApply_reportsAContestedNameAndKeepsTheHigherPriorityClaim(t *testing.T)
 	var written *model.PatchConfigRequest
 
 	primary := piholemock.NewClient(t)
-	primary.EXPECT().GetConfig(mock.Anything).Once().Return(primaryWith(nil, nil), nil)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().Return(primaryWith(nil, nil), nil)
 	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).
 		Run(func(_ context.Context, request *model.PatchConfigRequest) { written = request }).
 		Once().Return(nil)
@@ -611,7 +668,7 @@ func TestApply_doesNotRememberAFootprintItFailedToWrite(t *testing.T) {
 	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
 
 	primary := piholemock.NewClient(t)
-	primary.EXPECT().GetConfig(mock.Anything).Once().Return(primaryWith(nil, nil), nil)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().Return(primaryWith(nil, nil), nil)
 	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).Once().
 		Return(errors.New("403 forbidden"))
 
@@ -630,4 +687,427 @@ func TestApply_onlyMergesKindsThePolicySaysAreMergeable(t *testing.T) {
 		assert.Equal(t, config.PolicyMerge, config.ClusterKeyPolicy(kind.ConfigPath()),
 			"%s is published to peers, so it has to be a merged key", kind.ConfigPath())
 	}
+}
+
+// A key Pi-hole pins to an FTLCONF_ variable cannot be written, and writing it
+// anyway is worse than not trying: the request reports success, the Pi-hole
+// keeps its own value, and the footprint then claims records that are not
+// there. Across a cluster that is a green dashboard over divergent boxes.
+func TestApply_doesNotWriteAKindThePrimaryPinsToItsEnvironment(t *testing.T) {
+	configStore := hqStore(t)
+
+	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
+
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
+		Return(primaryPinning(cluster.KindHosts, nil, nil), nil)
+
+	require.NoError(t, New(configStore, newFakePeers()).Apply(t.Context(), primary))
+
+	primary.AssertNotCalled(t, "PatchConfig", mock.Anything, mock.Anything)
+}
+
+// And no footprint either. The last footprint describes what the Pi-hole still
+// holds, so overwriting it with what could not be written would make the next
+// unpinned run delete records it never wrote.
+func TestApply_leavesTheFootprintOfAPinnedKindAlone(t *testing.T) {
+	configStore := hqStore(t)
+
+	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
+	require.NoError(t, configStore.SaveClusterFootprint(t.Context(), cluster.KindHosts,
+		[]string{"10.0.0.9 written.before.the.pin"}))
+
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
+		Return(primaryPinning(cluster.KindHosts, []string{"10.0.0.9 written.before.the.pin"}, nil), nil)
+
+	require.NoError(t, New(configStore, newFakePeers()).Apply(t.Context(), primary))
+
+	footprint, err := configStore.ClusterFootprint(t.Context(), cluster.KindHosts)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"10.0.0.9 written.before.the.pin"}, footprint)
+}
+
+// One pinned kind does not stop the other. They are separate keys and Pi-hole
+// pins them separately.
+func TestApply_stillWritesTheKindThatIsNotPinned(t *testing.T) {
+	configStore := hqStore(t)
+
+	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
+	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindCNAMERecords, "nas.hq.lan,real.hq.lan"))
+
+	var written *model.PatchConfigRequest
+
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
+		Return(primaryPinning(cluster.KindHosts, nil, nil), nil)
+	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).
+		Run(func(_ context.Context, request *model.PatchConfigRequest) { written = request }).
+		Once().Return(nil)
+
+	require.NoError(t, New(configStore, newFakePeers()).Apply(t.Context(), primary))
+
+	require.NotNil(t, written)
+	assert.NotContains(t, written.Config.DNS, string(cluster.KindHosts))
+	assert.Equal(t, []string{"nas.hq.lan,real.hq.lan"},
+		written.Config.DNS[string(cluster.KindCNAMERecords)])
+}
+
+// A Pi-hole old enough to ignore the detailed parameter answers with bare
+// values and no flags. That has to read as "nothing is pinned" rather than as
+// an unreadable configuration, or an upgrade of this program would stop a
+// cluster that was working.
+func TestApply_writesWhenThePrimaryAnswersWithoutAnyFlags(t *testing.T) {
+	configStore := hqStore(t)
+
+	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
+
+	var written *model.PatchConfigRequest
+
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().Return(primaryPlain(nil, nil), nil)
+	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).
+		Run(func(_ context.Context, request *model.PatchConfigRequest) { written = request }).
+		Once().Return(nil)
+
+	require.NoError(t, New(configStore, newFakePeers()).Apply(t.Context(), primary))
+
+	require.NotNil(t, written)
+	assert.Equal(t, []string{"10.0.0.1 nas.hq.lan"}, written.Config.DNS[string(cluster.KindHosts)])
+}
+
+// The accept side of a cluster profile, end to end: a peer that is polled, and
+// whose records are stored, still contributes nothing to a kind this instance
+// does not accept from it.
+func TestApply_ignoresAKindItDoesNotAcceptFromAPeer(t *testing.T) {
+	configStore := hqStore(t)
+	branch := addPeer(t, configStore, "branch", 10)
+
+	_, err := configStore.UpdateClusterMember(t.Context(), branch.ID, store.MemberInput{
+		Name:    branch.Name,
+		URL:     branch.URL,
+		Accept:  ptr(cluster.Scope{cluster.KindCNAMERecords}),
+		Enabled: true,
+	})
+	require.NoError(t, err)
+
+	peers := newFakePeers()
+	peers.publishes("branch", 4,
+		owns(cluster.KindHosts, "10.1.0.1 nas.branch.lan"),
+		owns(cluster.KindCNAMERecords, "www.branch.lan,nas.branch.lan"))
+
+	runner := New(configStore, peers)
+	_, err = runner.Poll(t.Context())
+	require.NoError(t, err)
+
+	var written *model.PatchConfigRequest
+
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().Return(primaryWith(nil, nil), nil)
+	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).
+		Run(func(_ context.Context, request *model.PatchConfigRequest) { written = request }).
+		Once().Return(nil)
+
+	require.NoError(t, runner.Apply(t.Context(), primary))
+
+	require.NotNil(t, written)
+	assert.NotContains(t, written.Config.DNS, string(cluster.KindHosts),
+		"the host record was stored but not accepted, so there is nothing to write")
+	assert.Equal(t, []string{"www.branch.lan,nas.branch.lan"},
+		written.Config.DNS[string(cluster.KindCNAMERecords)])
+}
+
+// Narrowing accept has to retract what was already applied. The records stay in
+// the contribution table - nothing was unpolled - but they leave the Pi-hole,
+// which is the same path a deletion travels.
+func TestApply_retractsRecordsAfterTheKindStopsBeingAccepted(t *testing.T) {
+	configStore := hqStore(t)
+	branch := addPeer(t, configStore, "branch", 10)
+
+	peers := newFakePeers()
+	peers.publishes("branch", 1, owns(cluster.KindHosts, "10.1.0.1 nas.branch.lan"))
+
+	runner := New(configStore, peers)
+	_, err := runner.Poll(t.Context())
+	require.NoError(t, err)
+
+	first := piholemock.NewClient(t)
+	first.EXPECT().GetConfigDetails(mock.Anything).Once().Return(primaryWith(nil, nil), nil)
+	first.EXPECT().PatchConfig(mock.Anything, mock.Anything).Once().Return(nil)
+	require.NoError(t, runner.Apply(t.Context(), first))
+
+	_, err = configStore.UpdateClusterMember(t.Context(), branch.ID, store.MemberInput{
+		Name:    branch.Name,
+		URL:     branch.URL,
+		Accept:  ptr(cluster.Scope{}),
+		Enabled: true,
+	})
+	require.NoError(t, err)
+
+	var written *model.PatchConfigRequest
+
+	second := piholemock.NewClient(t)
+	second.EXPECT().GetConfigDetails(mock.Anything).Once().
+		Return(primaryWith([]string{"10.1.0.1 nas.branch.lan"}, nil), nil)
+	second.EXPECT().PatchConfig(mock.Anything, mock.Anything).
+		Run(func(_ context.Context, request *model.PatchConfigRequest) { written = request }).
+		Once().Return(nil)
+
+	require.NoError(t, runner.Apply(t.Context(), second))
+
+	require.NotNil(t, written)
+	assert.Empty(t, written.Config.DNS[string(cluster.KindHosts)])
+
+	stored, found := contribution(t, configStore, cluster.KindHosts, "branch")
+	assert.False(t, found, "the member is out of the merge input entirely")
+	assert.Nil(t, stored)
+}
+
+// Records is what the console's reconcile view reads. It is the same read the
+// apply does, which is the point: the screen cannot show one thing while the
+// next run decides another.
+func TestRecords_readsWhatIsOnThePrimary(t *testing.T) {
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
+		Return(primaryWith([]string{"10.0.0.1 nas.hq.lan"}, []string{"www.hq.lan,nas.hq.lan"}), nil)
+
+	records, err := Records(t.Context(), primary)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"10.0.0.1 nas.hq.lan"}, records[cluster.KindHosts])
+	assert.Equal(t, []string{"www.hq.lan,nas.hq.lan"}, records[cluster.KindCNAMERecords])
+}
+
+func TestRecords_refusesAPrimaryThatDoesNotReportItsDNS(t *testing.T) {
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
+		Return(&model.ConfigDetails{Config: map[string]any{}}, nil)
+
+	_, err := Records(t.Context(), primary)
+
+	require.ErrorIs(t, err, ErrPrimaryConfig)
+}
+
+// kindCount and counts build a published map by assignment. A kind a peer was
+// not granted is absent from one of these, and in a map literal that is
+// indistinguishable from a forgotten key - to a reader and to the linter alike.
+type kindCount struct {
+	kind  cluster.Kind
+	count int
+}
+
+func holding(kind cluster.Kind, count int) kindCount {
+	return kindCount{kind: kind, count: count}
+}
+
+func counts(held ...kindCount) map[cluster.Kind]int {
+	published := map[cluster.Kind]int{}
+	for _, one := range held {
+		published[one.kind] = one.count
+	}
+
+	return published
+}
+
+// reports records what a peer answers the status route with.
+func (p *fakePeers) reports(name string, status peer.Status) {
+	p.statuses[peerURL(name)] = &status
+}
+
+func statusOf(t *testing.T, configStore *store.Store, member store.Member) (store.MemberStatus, bool) {
+	t.Helper()
+
+	statuses, err := configStore.ClusterMemberStatuses(t.Context())
+	require.NoError(t, err)
+
+	status, found := statuses[member.ID]
+
+	return status, found
+}
+
+func TestPoll_storesWhatEachPeerSaidAboutItself(t *testing.T) {
+	configStore := hqStore(t)
+	branch := addPeer(t, configStore, "branch", 0)
+
+	peers := newFakePeers()
+	peers.publishes("branch", 4, owns(cluster.KindHosts, "10.0.0.5 nas.branch.lan"))
+	peers.reports("branch", peer.Status{
+		Name:       "branch",
+		Version:    "0.12.1",
+		Generation: 4,
+		Peers:      2,
+		Published:  counts(holding(cluster.KindHosts, 1)),
+		Run: &peer.StatusRun{
+			At: time.Now().UTC(), DurationMs: 900, Source: store.SourceSchedule,
+			Success: true, Replicas: 2,
+		},
+	})
+
+	reports, err := New(configStore, peers).Poll(t.Context())
+	require.NoError(t, err)
+
+	require.Len(t, reports, 1)
+	require.NoError(t, reports[0].StatusErr)
+
+	status, found := statusOf(t, configStore, branch)
+	require.True(t, found)
+	assert.Equal(t, "0.12.1", status.Version)
+	assert.Equal(t, 2, status.Peers, "how many sites that one polls is how a mesh shows up as a mesh")
+	assert.Equal(t, counts(holding(cluster.KindHosts, 1)), status.Published)
+
+	require.NotNil(t, status.Run)
+	assert.Equal(t, 900*time.Millisecond, status.Run.Duration)
+	assert.True(t, status.Run.Success)
+	assert.Equal(t, 2, status.Run.Replicas)
+}
+
+// The status route is newer than the records route. A peer that does not have
+// it still publishes records, so the poll that read them has succeeded.
+func TestPoll_treatsAMissingStatusRouteAsAReachedPeer(t *testing.T) {
+	configStore := hqStore(t)
+	branch := addPeer(t, configStore, "branch", 0)
+
+	peers := newFakePeers()
+	peers.publishes("branch", 4, owns(cluster.KindHosts, "10.0.0.5 nas.branch.lan"))
+
+	reports, err := New(configStore, peers).Poll(t.Context())
+	require.NoError(t, err)
+
+	require.Len(t, reports, 1)
+	assert.True(t, reports[0].Reached, "the records arrived, which is what a poll is for")
+	require.NoError(t, reports[0].Err)
+	require.Error(t, reports[0].StatusErr, "the status is reported separately and fails separately")
+
+	values, found := contribution(t, configStore, cluster.KindHosts, "branch")
+	assert.True(t, found)
+	assert.Equal(t, []string{"10.0.0.5 nas.branch.lan"}, values)
+
+	_, stored := statusOf(t, configStore, branch)
+	assert.False(t, stored, "nothing is invented for a peer that did not answer")
+}
+
+// A status that stops arriving is not a status that was retracted. The site is
+// shown as it last was, which is the same rule its records follow.
+func TestPoll_keepsTheLastStatusOfAPeerThatStopsReporting(t *testing.T) {
+	configStore := hqStore(t)
+	branch := addPeer(t, configStore, "branch", 0)
+
+	peers := newFakePeers()
+	peers.publishes("branch", 1, owns(cluster.KindHosts, "10.0.0.5 nas.branch.lan"))
+	peers.reports("branch", peer.Status{Name: "branch", Version: "0.12.1"})
+
+	runner := New(configStore, peers)
+	_, err := runner.Poll(t.Context())
+	require.NoError(t, err)
+
+	peers.statusErr[peerURL("branch")] = errors.New("dial tcp: i/o timeout")
+
+	reports, err := runner.Poll(t.Context())
+	require.NoError(t, err)
+	require.Len(t, reports, 1)
+	require.Error(t, reports[0].StatusErr)
+
+	status, found := statusOf(t, configStore, branch)
+	require.True(t, found)
+	assert.Equal(t, "0.12.1", status.Version)
+}
+
+// A conflict is recomputed for the screen that shows it now, but whether one
+// has been happening cannot be recomputed from anything, so the apply files it.
+func TestApply_filesTheConflictItDecided(t *testing.T) {
+	configStore := hqStore(t)
+
+	addPeer(t, configStore, "branch", 10)
+	addPeer(t, configStore, "home", 1)
+
+	peers := newFakePeers()
+	peers.publishes("branch", 1, owns(cluster.KindHosts, "10.0.0.5 shared.lan"))
+	peers.publishes("home", 1, owns(cluster.KindHosts, "10.0.0.6 shared.lan"))
+
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().Return(primaryWith(nil, nil), nil)
+	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).Once().Return(nil)
+
+	runner := New(configStore, peers)
+	_, err := runner.Poll(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, runner.Apply(t.Context(), primary))
+
+	events, err := configStore.ClusterEvents(t.Context(), 0)
+	require.NoError(t, err)
+
+	require.Len(t, events, 1)
+	assert.Equal(t, store.EventConflict, events[0].Type)
+	assert.Equal(t, "shared.lan", events[0].Name)
+	assert.Equal(t, "branch", events[0].Winner)
+	assert.Equal(t, "home", events[0].Loser)
+	assert.Equal(t, "10.0.0.5 shared.lan", events[0].Kept)
+	assert.Equal(t, "10.0.0.6 shared.lan", events[0].Dropped)
+}
+
+// Drift is the one thing on this screen that could not be worked out from the
+// database: it is a fact about what was on the Pi-hole at the moment of a run,
+// and the run has since overwritten it.
+func TestApply_filesTheDriftItReverted(t *testing.T) {
+	configStore := hqStore(t)
+
+	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
+	require.NoError(t, configStore.SaveClusterFootprint(t.Context(), cluster.KindHosts, nil))
+
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
+		Return(primaryWith([]string{"10.0.0.99 nas.hq.lan"}, nil), nil)
+	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).Once().Return(nil)
+
+	require.NoError(t, New(configStore, newFakePeers()).Apply(t.Context(), primary))
+
+	events, err := configStore.ClusterEvents(t.Context(), 0)
+	require.NoError(t, err)
+
+	require.Len(t, events, 1)
+	assert.Equal(t, store.EventDrift, events[0].Type)
+	assert.Equal(t, "nas.hq.lan", events[0].Name)
+	assert.Equal(t, "10.0.0.1 nas.hq.lan", events[0].Kept)
+	assert.Equal(t, "10.0.0.99 nas.hq.lan", events[0].Dropped)
+	assert.Empty(t, events[0].Winner, "a drift lost to the cluster, not to another member")
+}
+
+// Nothing to report writes nothing. A run where everything agreed is the normal
+// run, and it must not leave a row behind saying so.
+func TestApply_filesNothingWhenThereWasNothingToReport(t *testing.T) {
+	configStore := hqStore(t)
+
+	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
+
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
+		Return(primaryWith([]string{"10.0.0.1 nas.hq.lan"}, nil), nil)
+
+	require.NoError(t, New(configStore, newFakePeers()).Apply(t.Context(), primary))
+
+	events, err := configStore.ClusterEvents(t.Context(), 0)
+	require.NoError(t, err)
+	assert.Empty(t, events)
+}
+
+// An event filed before the patch would claim a record was reverted on a
+// Pi-hole that never received the correction - the same mistake the footprint
+// ordering exists to avoid, told to every operator who reads the history.
+func TestApply_filesNothingItFailedToWrite(t *testing.T) {
+	configStore := hqStore(t)
+
+	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
+	require.NoError(t, configStore.SaveClusterFootprint(t.Context(), cluster.KindHosts, nil))
+
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().
+		Return(primaryWith([]string{"10.0.0.99 nas.hq.lan"}, nil), nil)
+	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).Once().
+		Return(errors.New("pi-hole refused the patch"))
+
+	require.Error(t, New(configStore, newFakePeers()).Apply(t.Context(), primary))
+
+	events, err := configStore.ClusterEvents(t.Context(), 0)
+	require.NoError(t, err)
+	assert.Empty(t, events, "nothing was reverted, because nothing was written")
 }

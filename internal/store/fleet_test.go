@@ -1,7 +1,9 @@
 package store
 
 import (
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -214,4 +216,150 @@ func TestStore_ClusterPeerCount_countsOnlyPeersAPollWouldCall(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, count,
 		"a member with no credential to present and a disabled one are both uncallable")
+}
+
+// The accept half of a cluster profile. Scope says what a peer may read here;
+// accept says what this instance takes back, and the peer has no say in it.
+func TestStore_CreateClusterMember_acceptsEveryKindUntilSomebodyNarrowsIt(t *testing.T) {
+	store := namedStore(t, "hq")
+
+	member, err := store.CreateClusterMember(t.Context(), peerInput("branch"))
+	require.NoError(t, err)
+
+	assert.Equal(t, cluster.FullScope(), member.Accept)
+}
+
+func TestStore_ClusterMergeInput_leavesOutAMemberTheKindIsNotAcceptedFrom(t *testing.T) {
+	store := namedStore(t, "hq")
+
+	_, err := store.CreateClusterMember(t.Context(), peerInput("branch"))
+	require.NoError(t, err)
+
+	branch := mustMember(t, store, "branch")
+	require.NoError(t, store.SaveClusterContribution(t.Context(), branch.ID,
+		cluster.KindHosts, 1, []string{"10.0.0.9 nas.branch.lan"}))
+	require.NoError(t, store.SaveClusterContribution(t.Context(), branch.ID,
+		cluster.KindCNAMERecords, 1, []string{"www.branch.lan,nas.branch.lan"}))
+
+	_, err = store.UpdateClusterMember(t.Context(), branch.ID, MemberInput{
+		Name: "branch", URL: branch.URL, Accept: ptr(cluster.Scope{cluster.KindCNAMERecords}),
+		Enabled: true,
+	})
+	require.NoError(t, err)
+
+	hosts, err := store.ClusterMergeInput(t.Context(), cluster.KindHosts)
+	require.NoError(t, err)
+
+	for _, contribution := range hosts {
+		assert.NotEqual(t, "branch", contribution.Member)
+	}
+
+	// The same member, the same poll, the kind it is still accepted for.
+	cnames, err := store.ClusterMergeInput(t.Context(), cluster.KindCNAMERecords)
+	require.NoError(t, err)
+
+	require.Len(t, cnames, 2, "this instance and the member it still accepts that kind from")
+	assert.Equal(t, "branch", cnames[1].Member)
+	assert.Equal(t, []string{"www.branch.lan,nas.branch.lan"}, cnames[1].Values)
+}
+
+// Accept applies to peers, never to this instance. A site that stopped
+// accepting its own records would publish them to the cluster and then delete
+// them from its own Pi-hole on the next apply.
+func TestStore_ClusterMergeInput_acceptNeverFiltersThisInstance(t *testing.T) {
+	store := namedStore(t, "hq")
+
+	require.NoError(t, store.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
+
+	self := mustMember(t, store, "hq")
+	_, err := store.UpdateClusterMember(t.Context(), self.ID, MemberInput{
+		Name: "hq", URL: self.URL, Accept: ptr(cluster.Scope{}), IsSelf: true, Enabled: true,
+	})
+	require.NoError(t, err)
+
+	contributions, err := store.ClusterMergeInput(t.Context(), cluster.KindHosts)
+	require.NoError(t, err)
+
+	require.Len(t, contributions, 1)
+	assert.Equal(t, []string{"10.0.0.1 nas.hq.lan"}, contributions[0].Values)
+}
+
+func TestStore_UpdateClusterMember_keepsTheStoredAcceptWhenNoneIsAskedFor(t *testing.T) {
+	store := namedStore(t, "hq")
+
+	_, err := store.CreateClusterMember(t.Context(), peerInput("branch"))
+	require.NoError(t, err)
+
+	branch := mustMember(t, store, "branch")
+	narrowed, err := store.UpdateClusterMember(t.Context(), branch.ID, MemberInput{
+		Name: "branch", URL: branch.URL, Accept: ptr(cluster.Scope{cluster.KindHosts}), Enabled: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, cluster.Scope{cluster.KindHosts}, narrowed.Accept)
+
+	renamed, err := store.UpdateClusterMember(t.Context(), branch.ID, MemberInput{
+		Name: "branch-office", URL: branch.URL, Enabled: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, cluster.Scope{cluster.KindHosts}, renamed.Accept,
+		"renaming a member is not a change of what it is accepted for")
+}
+
+func TestStore_UpdateClusterMember_refusesAnAcceptItDoesNotKnow(t *testing.T) {
+	store := namedStore(t, "hq")
+
+	_, err := store.CreateClusterMember(t.Context(), peerInput("branch"))
+	require.NoError(t, err)
+
+	branch := mustMember(t, store, "branch")
+	_, err = store.UpdateClusterMember(t.Context(), branch.ID, MemberInput{
+		Name: "branch", URL: branch.URL, Accept: ptr(cluster.Scope{cluster.Kind("blocklists")}),
+		Enabled: true,
+	})
+
+	assert.ErrorIs(t, err, ErrInvalidKind)
+}
+
+// The migration gives the column a literal default, because a row written
+// before the column existed has to keep accepting everything. That literal and
+// FullScope have to stay the same list.
+func TestClusterProfileMigration_defaultsToTheWholeOfFullScope(t *testing.T) {
+	payload, err := json.Marshal(cluster.FullScope())
+	require.NoError(t, err)
+
+	migration, err := migrationsFS.ReadFile("migrations/sqlite/0005_cluster_profile.sql")
+	require.NoError(t, err)
+
+	assert.Contains(t, string(migration), "DEFAULT '"+string(payload)+"'")
+}
+
+func TestStore_ClusterStaleAfter_defaultsToSixHours(t *testing.T) {
+	store := namedStore(t, "hq")
+
+	after, err := store.ClusterStaleAfter(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, DefaultStaleAfter, after)
+}
+
+func TestStore_SetClusterStaleAfter(t *testing.T) {
+	store := namedStore(t, "hq")
+
+	require.NoError(t, store.SetClusterStaleAfter(t.Context(), 30*time.Minute))
+
+	after, err := store.ClusterStaleAfter(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 30*time.Minute, after)
+}
+
+// Zero would mean every member is always stale, which is a label nobody can
+// read. Rounding to zero does the same, so the check is on the minutes stored.
+func TestStore_SetClusterStaleAfter_refusesLessThanAMinute(t *testing.T) {
+	store := namedStore(t, "hq")
+
+	require.ErrorIs(t, store.SetClusterStaleAfter(t.Context(), 0), ErrStaleAfter)
+	require.ErrorIs(t, store.SetClusterStaleAfter(t.Context(), 59*time.Second), ErrStaleAfter)
+
+	after, err := store.ClusterStaleAfter(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, DefaultStaleAfter, after, "a refused write changed nothing")
 }

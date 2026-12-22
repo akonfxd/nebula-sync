@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/lovelaze/nebula-sync/internal/cluster"
 )
 
 // ClusterMergeInput is everything Merge should see for one kind, in descending member priority.
+// A member this instance does not accept the kind from is left out of it.
 func (s *Store) ClusterMergeInput(ctx context.Context, kind cluster.Kind) ([]cluster.Contribution, error) {
 	if !kind.Valid() {
 		return nil, ErrInvalidKind
@@ -43,6 +45,10 @@ func (s *Store) ClusterMergeInput(ctx context.Context, kind cluster.Kind) ([]clu
 				Values:     own,
 			})
 
+			continue
+		}
+
+		if !member.Accept.Allows(kind) {
 			continue
 		}
 
@@ -122,4 +128,37 @@ func (s *Store) ClusterPeerCount(ctx context.Context) (int, error) {
 	}
 
 	return count, nil
+}
+
+// DefaultStaleAfter is how long a member may go unanswered before it is stale.
+const DefaultStaleAfter = 6 * time.Hour
+
+// ClusterStaleAfter reads the threshold a member is called stale past.
+func (s *Store) ClusterStaleAfter(ctx context.Context) (time.Duration, error) {
+	var minutes int64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT stale_after_minutes FROM cluster_setting WHERE id = 1`).Scan(&minutes); err != nil {
+		return 0, fmt.Errorf("read cluster settings: %w", err)
+	}
+
+	return time.Duration(minutes) * time.Minute, nil
+}
+
+// SetClusterStaleAfter replaces the threshold. It is a label, not a timer:
+// shortening it has to take effect at once rather than at the next poll, which
+// is why nothing is recomputed or stored against the members here.
+func (s *Store) SetClusterStaleAfter(ctx context.Context, after time.Duration) error {
+	minutes := int64(after / time.Minute)
+	if minutes < 1 {
+		return ErrStaleAfter
+	}
+
+	query := `INSERT INTO cluster_setting (id, stale_after_minutes) VALUES (1, ?)
+		ON CONFLICT (id) DO UPDATE SET stale_after_minutes = excluded.stale_after_minutes`
+
+	if _, err := s.db.ExecContext(ctx, query, minutes); err != nil {
+		return fmt.Errorf("write cluster settings: %w", err)
+	}
+
+	return nil
 }

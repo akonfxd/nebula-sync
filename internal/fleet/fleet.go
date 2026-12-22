@@ -28,6 +28,8 @@ var ErrPrimaryConfig = errors.New("primary did not report its dns configuration"
 type Peers interface {
 	// Records fetches what a peer publishes, with the credential held for it.
 	Records(ctx context.Context, baseURL, token string) (*peer.Records, error)
+	// Status fetches how a peer says it is doing, for the fleet dashboard.
+	Status(ctx context.Context, baseURL, token string) (*peer.Status, error)
 }
 
 // Runner is the cluster side of a sync run. A nil Runner has no cluster and does nothing.
@@ -50,6 +52,8 @@ type PeerReport struct {
 	// Published counts the records that arrived, per kind, omitting an ungranted kind.
 	Published map[cluster.Kind]int
 	Err       error
+	// StatusErr is a status this peer would not report, which is not a failed poll.
+	StatusErr error
 }
 
 // Poll reads every peer one at a time; an unreachable peer is reported, never cleared.
@@ -121,8 +125,53 @@ func (r *Runner) pollMember(ctx context.Context, member store.Member) PeerReport
 	}
 
 	report.Reached = true
+	report.StatusErr = r.pollStatus(ctx, member)
 
 	return report
+}
+
+// pollStatus reads a peer's own report of itself, after its records and never instead of
+// them: a peer too old to have the route still publishes records, so this cannot fail a poll.
+func (r *Runner) pollStatus(ctx context.Context, member store.Member) error {
+	token, err := r.store.ClusterMemberToken(ctx, member.ID)
+	if err != nil {
+		return err
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, pollTimeout)
+	defer cancel()
+
+	status, err := r.peers.Status(callCtx, member.URL, token)
+	if err != nil {
+		return err
+	}
+
+	return r.store.SaveClusterMemberStatus(ctx, memberStatus(member.ID, *status))
+}
+
+// memberStatus copies a peer's report into the row, trusting its counts and nothing else.
+func memberStatus(memberID int64, status peer.Status) store.MemberStatus {
+	stored := store.MemberStatus{
+		MemberID:   memberID,
+		Version:    status.Version,
+		Generation: status.Generation,
+		Peers:      status.Peers,
+		Published:  status.Published,
+	}
+
+	if status.Run != nil {
+		stored.Run = &store.MemberRun{
+			At:       status.Run.At,
+			Duration: time.Duration(status.Run.DurationMs) * time.Millisecond,
+			Source:   status.Run.Source,
+			Success:  status.Run.Success,
+			Error:    peer.TruncateError(status.Run.Error),
+			Replicas: status.Run.Replicas,
+			Failed:   status.Run.Failed,
+		}
+	}
+
+	return stored
 }
 
 // Apply writes what the cluster merged to this instance's own primary, before the replicas are synced.
@@ -139,12 +188,12 @@ func (r *Runner) Apply(ctx context.Context, primary pihole.Client) error {
 		return err
 	}
 
-	onPiHole, err := primaryRecords(ctx, primary)
+	state, err := readPrimary(ctx, primary)
 	if err != nil {
 		return err
 	}
 
-	plans, err := r.planAll(ctx, onPiHole)
+	plans, err := r.planAll(ctx, state)
 	if err != nil {
 		return err
 	}
@@ -159,12 +208,50 @@ func (r *Runner) Apply(ctx context.Context, primary pihole.Client) error {
 	}
 
 	logApply(plans)
+	r.recordEvents(ctx, plans)
 
 	return nil
 }
 
-// planAll decides every mergeable kind, skipping any the key policy does not let a cluster merge.
-func (r *Runner) planAll(ctx context.Context, onPiHole map[string][]string) ([]plan, error) {
+// recordEvents files what this apply saw. It runs after the write and warns
+// rather than failing: the records are already on the Pi-hole, and losing a
+// line of history is not worth abandoning the rest of the sync for.
+func (r *Runner) recordEvents(ctx context.Context, plans []plan) {
+	events := []store.Event{}
+
+	for _, kindPlan := range plans {
+		for _, conflict := range kindPlan.conflicts {
+			events = append(events, store.Event{
+				Type:    store.EventConflict,
+				Kind:    conflict.Kind,
+				Name:    conflict.Name,
+				Winner:  conflict.Winner,
+				Loser:   conflict.Loser,
+				Kept:    conflict.Kept,
+				Dropped: conflict.Dropped,
+			})
+		}
+
+		// A drift has no winner and no loser: what it lost to is the cluster, and
+		// what changed the record is whoever edited the Pi-hole.
+		for _, drift := range kindPlan.result.Drift {
+			events = append(events, store.Event{
+				Type:    store.EventDrift,
+				Kind:    drift.Kind,
+				Name:    drift.Name,
+				Kept:    drift.Cluster,
+				Dropped: drift.Local,
+			})
+		}
+	}
+
+	if err := r.store.RecordClusterEvents(ctx, events); err != nil {
+		log.Warn().Err(err).Msg("Failed to record what the cluster apply saw")
+	}
+}
+
+// planAll decides every mergeable kind, skipping any the policy or the primary will not take.
+func (r *Runner) planAll(ctx context.Context, state primaryState) ([]plan, error) {
 	plans := make([]plan, 0, len(cluster.Kinds()))
 
 	for _, kind := range cluster.Kinds() {
@@ -177,7 +264,19 @@ func (r *Runner) planAll(ctx context.Context, onPiHole map[string][]string) ([]p
 			continue
 		}
 
-		kindPlan, err := r.planKind(ctx, kind, onPiHole[string(kind)])
+		// Planned at all, a pinned kind would be merged, written, reported as
+		// written and silently dropped by Pi-hole, and its footprint would then
+		// claim records that are not there. Skipping leaves the last footprint
+		// standing, which is what the Pi-hole still holds.
+		if state.pinned[kind.ConfigPath()] {
+			log.Warn().
+				Str("key", kind.ConfigPath()).
+				Msg("Not writing a cluster record kind the primary pins to its environment")
+
+			continue
+		}
+
+		kindPlan, err := r.planKind(ctx, kind, state.records[string(kind)])
 		if err != nil {
 			return nil, err
 		}
@@ -253,30 +352,43 @@ func writeRecords(ctx context.Context, primary pihole.Client, patch map[string]a
 	return nil
 }
 
-// primaryRecords reads the record arrays off the primary, the only source for what it did not write.
-func primaryRecords(ctx context.Context, primary pihole.Client) (map[string][]string, error) {
-	response, err := primary.GetConfig(ctx)
+// primaryState is what the primary says about the keys the cluster writes: what is in them, and
+// which of them it will refuse to change.
+type primaryState struct {
+	records map[string][]string
+	pinned  map[string]bool
+}
+
+// readPrimary reads the record arrays off the primary, the only source for what it did not write,
+// and the flags saying which of those keys an FTLCONF_ variable has pinned.
+func readPrimary(ctx context.Context, primary pihole.Client) (primaryState, error) {
+	state := primaryState{
+		records: make(map[string][]string, len(cluster.Kinds())),
+		pinned:  make(map[string]bool, len(cluster.Kinds())),
+	}
+
+	details, err := primary.GetConfigDetails(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read primary config: %w", err)
+		return state, fmt.Errorf("read primary config: %w", err)
 	}
 
-	dns := response.Get(config.SectionDNS)
-	if dns == nil {
-		return nil, ErrPrimaryConfig
+	if _, found := details.Leaf(config.SectionDNS); !found {
+		return state, ErrPrimaryConfig
 	}
-
-	records := make(map[string][]string, len(cluster.Kinds()))
 
 	for _, kind := range cluster.Kinds() {
-		values, err := stringsFrom(dns[string(kind)])
+		value, _ := details.Value(kind.ConfigPath())
+
+		values, err := stringsFrom(value)
 		if err != nil {
-			return nil, fmt.Errorf("read %s from the primary: %w", kind.ConfigPath(), err)
+			return state, fmt.Errorf("read %s from the primary: %w", kind.ConfigPath(), err)
 		}
 
-		records[string(kind)] = values
+		state.records[string(kind)] = values
+		state.pinned[kind.ConfigPath()] = details.EnvPinned(kind.ConfigPath())
 	}
 
-	return records, nil
+	return state, nil
 }
 
 // stringsFrom reads one record array out of a configuration response; anything else is an error.
@@ -339,4 +451,20 @@ func logApply(plans []plan) {
 				Msg("A cluster record was changed on the Pi-hole and has been reverted")
 		}
 	}
+}
+
+// Records is what is on a primary right now, for the console to offer the ones
+// the cluster does not own yet. Nothing in a sync run reads this.
+func Records(ctx context.Context, primary pihole.Client) (map[cluster.Kind][]string, error) {
+	state, err := readPrimary(ctx, primary)
+	if err != nil {
+		return nil, err
+	}
+
+	records := make(map[cluster.Kind][]string, len(cluster.Kinds()))
+	for _, kind := range cluster.Kinds() {
+		records[kind] = state.records[string(kind)]
+	}
+
+	return records, nil
 }
