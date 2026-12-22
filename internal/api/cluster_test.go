@@ -616,3 +616,75 @@ func itoa(id int64) string {
 func ptr[T any](value T) *T {
 	return &value
 }
+
+// Accept is the console's half of a cluster profile: what this instance takes
+// from a member, which the member itself neither sets nor sees.
+func TestAPI_narrowingWhatIsAcceptedFromAMemberLeavesItsOwnGrantAlone(t *testing.T) {
+	api := newTestAPI(t)
+	api.bootstrap(t)
+	api.nameSelf(t)
+
+	answer := ""
+
+	for _, name := range []string{"branch", "home"} {
+		minted := decodeBody[mintedJoinCodeResponse](t,
+			api.do(t, http.MethodPost, "/api/v1/cluster/join-codes", joinCodeRequest{}))
+		paired := decodeBody[peer.PairResponse](t, api.peerDo(t, http.MethodPost, peer.PairPath, "",
+			peer.PairRequest{
+				Code: minted.Code, Name: name, URL: "http://" + name + ".test:8080", Token: "token-" + name,
+			}))
+
+		if name == "branch" {
+			answer = paired.Token
+		}
+	}
+
+	members := decodeBody[[]memberResponse](t, api.do(t, http.MethodGet, "/api/v1/cluster/members", nil))
+	branch := namedMember(t, members, "branch")
+	require.Equal(t, cluster.FullScope(), branch.Accept, "a member nobody narrowed is accepted for everything")
+
+	resp := api.do(t, http.MethodPut, "/api/v1/cluster/members/"+itoa(branch.ID),
+		memberRequest{
+			Name: branch.Name, URL: branch.URL,
+			Accept: ptr(cluster.Scope{cluster.KindCNAMERecords}), Enabled: ptr(true),
+		})
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+
+	narrowed := decodeBody[memberResponse](t, resp)
+	assert.Equal(t, cluster.Scope{cluster.KindCNAMERecords}, narrowed.Accept)
+	assert.Equal(t, cluster.FullScope(), narrowed.Scope,
+		"what the peer may read here is a separate grant and was not touched")
+
+	// And the peer still reads what it was granted, because accept is about the
+	// direction the records travel in, not about the credential.
+	records := decodeBody[peer.Records](t,
+		api.peerDo(t, http.MethodGet, peer.RecordsPath, answer, nil))
+	_, published := records.Values(cluster.KindHosts)
+	assert.True(t, published)
+
+	// Accept is per member. Narrowing one says nothing about the others.
+	after := decodeBody[[]memberResponse](t, api.do(t, http.MethodGet, "/api/v1/cluster/members", nil))
+	assert.Equal(t, cluster.FullScope(), namedMember(t, after, "home").Accept)
+}
+
+func TestAPI_refusesAnAcceptItDoesNotKnow(t *testing.T) {
+	api := newTestAPI(t)
+	api.bootstrap(t)
+	api.nameSelf(t)
+
+	minted := decodeBody[mintedJoinCodeResponse](t,
+		api.do(t, http.MethodPost, "/api/v1/cluster/join-codes", joinCodeRequest{}))
+	_ = decodeBody[peer.PairResponse](t, api.peerDo(t, http.MethodPost, peer.PairPath, "",
+		peer.PairRequest{Code: minted.Code, Name: "branch", URL: "http://branch.test:8080", Token: "a-token"}))
+
+	members := decodeBody[[]memberResponse](t, api.do(t, http.MethodGet, "/api/v1/cluster/members", nil))
+	branch := namedMember(t, members, "branch")
+
+	resp := api.do(t, http.MethodPut, "/api/v1/cluster/members/"+itoa(branch.ID),
+		memberRequest{
+			Name: branch.Name, URL: branch.URL,
+			Accept: ptr(cluster.Scope{cluster.Kind("blocklists")}), Enabled: ptr(true),
+		})
+
+	assert.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+}

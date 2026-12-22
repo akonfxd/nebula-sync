@@ -402,30 +402,38 @@ type memberResponse struct {
 	Name  string        `json:"name"`
 	URL   string        `json:"url"`
 	Scope cluster.Scope `json:"scope"`
+	// Accept is what this instance takes from the member, the half of the
+	// profile the member itself has no say in and cannot see.
+	Accept cluster.Scope `json:"accept"`
 	// Paired reports credentials in both directions. Polling the peer and being
 	// polled by it are separate grants, and half of a pair is not a cluster.
-	Paired      bool       `json:"paired"`
-	CanPoll     bool       `json:"canPoll"`
-	CanBePolled bool       `json:"canBePolled"`
-	IsSelf      bool       `json:"isSelf"`
-	Enabled     bool       `json:"enabled"`
-	Priority    int        `json:"priority"`
-	Generation  int64      `json:"generation"`
-	LastSeenAt  *time.Time `json:"lastSeenAt"`
-	UpdatedAt   time.Time  `json:"updatedAt"`
+	Paired      bool `json:"paired"`
+	CanPoll     bool `json:"canPoll"`
+	CanBePolled bool `json:"canBePolled"`
+	IsSelf      bool `json:"isSelf"`
+	Enabled     bool `json:"enabled"`
+	// Stale is computed against the configured threshold at the moment of the
+	// request, never stored: shortening the threshold has to show at once.
+	Stale      bool       `json:"stale"`
+	Priority   int        `json:"priority"`
+	Generation int64      `json:"generation"`
+	LastSeenAt *time.Time `json:"lastSeenAt"`
+	UpdatedAt  time.Time  `json:"updatedAt"`
 }
 
-func newMemberResponse(member store.Member) memberResponse {
+func newMemberResponse(member store.Member, staleAfter time.Duration) memberResponse {
 	return memberResponse{
 		ID:          member.ID,
 		Name:        member.Name,
 		URL:         member.URL,
 		Scope:       member.Scope,
+		Accept:      member.Accept,
 		Paired:      member.Paired(),
 		CanPoll:     member.HasOutboundToken,
 		CanBePolled: member.HasInboundToken,
 		IsSelf:      member.IsSelf,
 		Enabled:     member.Enabled,
+		Stale:       memberIsStale(member, staleAfter, time.Now().UTC()),
 		Priority:    member.Priority,
 		Generation:  member.Generation,
 		LastSeenAt:  member.LastSeenAt,
@@ -437,6 +445,7 @@ type memberRequest struct {
 	Name     string         `json:"name"`
 	URL      string         `json:"url"`
 	Scope    *cluster.Scope `json:"scope"`
+	Accept   *cluster.Scope `json:"accept"`
 	Enabled  *bool          `json:"enabled"`
 	Priority *int           `json:"priority"`
 }
@@ -446,6 +455,7 @@ func (r memberRequest) input(current store.Member) store.MemberInput {
 		Name:     r.Name,
 		URL:      r.URL,
 		Scope:    r.Scope,
+		Accept:   r.Accept,
 		Enabled:  current.Enabled,
 		Priority: current.Priority,
 	}

@@ -105,7 +105,7 @@ func (s *Server) updateClusterMemberHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	writeJSON(w, http.StatusOK, newMemberResponse(*member))
+	writeJSON(w, http.StatusOK, newMemberResponse(*member, s.staleAfter(r)))
 }
 
 // deleteClusterMemberHandler is revocation: the row goes, both credentials with it.
@@ -290,7 +290,7 @@ func (s *Server) createClusterPeerHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	writeJSON(w, http.StatusCreated, peerResponse{
-		Member:       newMemberResponse(*member),
+		Member:       newMemberResponse(*member, s.staleAfter(r)),
 		GrantedScope: answer.Scope,
 		PeerVersion:  answer.Version,
 	})
