@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lovelaze/nebula-sync/internal/api/ui"
+	"github.com/lovelaze/nebula-sync/internal/cluster"
 	"github.com/lovelaze/nebula-sync/internal/config"
 	"github.com/lovelaze/nebula-sync/internal/peer"
 	"github.com/lovelaze/nebula-sync/internal/pihole/model"
@@ -42,6 +43,13 @@ type fakeController struct {
 	cron      string
 	next      time.Time
 	syncing   bool
+
+	// primaryRecords is what the instance's own Pi-hole holds, as the reconcile
+	// and import views would read it. A nil map with no error is a primary with
+	// no records at all, which is not the same as having no primary.
+	primaryRecords map[cluster.Kind][]string
+	primaryErr     error
+	primaryReads   atomic.Int32
 }
 
 func (c *fakeController) Sync(_ context.Context) error {
@@ -66,6 +74,16 @@ func (c *fakeController) NextRun() time.Time {
 
 func (c *fakeController) Syncing() bool {
 	return c.syncing
+}
+
+func (c *fakeController) PrimaryRecords(_ context.Context) (map[cluster.Kind][]string, error) {
+	c.primaryReads.Add(1)
+
+	if c.primaryErr != nil {
+		return nil, c.primaryErr
+	}
+
+	return c.primaryRecords, nil
 }
 
 // fakePeers stands in for the other sites. Pairing is a two-party exchange, so

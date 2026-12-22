@@ -11,6 +11,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/lovelaze/nebula-sync/internal/api"
+	"github.com/lovelaze/nebula-sync/internal/cluster"
 	"github.com/lovelaze/nebula-sync/internal/config"
 	"github.com/lovelaze/nebula-sync/internal/fleet"
 	"github.com/lovelaze/nebula-sync/internal/peer"
@@ -372,6 +373,26 @@ func (service *Service) NextRun() time.Time {
 	return service.scheduler.Next()
 }
 
+// PrimaryRecords reads the records on this instance's own primary, for the
+// console's import and reconcile views. It opens a session of its own rather
+// than borrowing the sync's: a sync holds one only while it runs, and this is
+// asked for between runs.
+func (service *Service) PrimaryRecords(ctx context.Context) (map[cluster.Kind][]string, error) {
+	current := service.current.Load()
+	if current.conf.Primary.URL == nil {
+		return nil, sync.ErrNoPrimary
+	}
+
+	client := pihole.NewClient(current.conf.Primary, service.httpClient)
+	if err := client.PostAuth(ctx); err != nil {
+		return nil, fmt.Errorf("sign in to the primary: %w", err)
+	}
+
+	defer func() { _ = client.DeleteSession(ctx) }()
+
+	return fleet.Records(ctx, client)
+}
+
 func (service *Service) applySchedule(cron *string) error {
 	spec := ""
 	if cron != nil {
@@ -473,6 +494,14 @@ func (service *Service) pollCluster(ctx context.Context) {
 			Str("member", report.Member).
 			Int64("generation", report.Generation).
 			Msg("Read a cluster member")
+
+		// Debug, not warn: a peer too old for the status route would otherwise
+		// warn on every run forever, having published its records perfectly.
+		if report.StatusErr != nil {
+			log.Debug().Err(report.StatusErr).
+				Str("member", report.Member).
+				Msg("A cluster member published no status")
+		}
 	}
 
 	log.Info().Int("reached", reached).Int("members", len(reports)).Msg("Polled the cluster")
