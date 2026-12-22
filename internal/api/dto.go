@@ -7,6 +7,7 @@ import (
 
 	"github.com/lovelaze/nebula-sync/internal/cluster"
 	"github.com/lovelaze/nebula-sync/internal/config"
+	"github.com/lovelaze/nebula-sync/internal/peer"
 	"github.com/lovelaze/nebula-sync/internal/store"
 	"github.com/lovelaze/nebula-sync/internal/sync"
 	"github.com/lovelaze/nebula-sync/internal/sync/filter"
@@ -441,6 +442,72 @@ func newMemberResponse(member store.Member, staleAfter time.Duration) memberResp
 	}
 }
 
+// memberIsStale reports a member that has not answered for longer than the
+// threshold.
+func memberIsStale(member store.Member, staleAfter time.Duration, now time.Time) bool {
+	if member.IsSelf || !member.Enabled || !member.HasOutboundToken {
+		return false
+	}
+
+	since := member.CreatedAt
+	if member.LastSeenAt != nil {
+		since = *member.LastSeenAt
+	}
+
+	return now.Sub(since) > staleAfter
+}
+
+// clusterSettingsResponse is the Advanced tab's own configuration
+type clusterSettingsResponse struct {
+	StaleAfterMinutes int `json:"staleAfterMinutes"`
+}
+
+type clusterSettingsRequest struct {
+	StaleAfterMinutes *int `json:"staleAfterMinutes"`
+}
+
+// recordRequest names one record this instance owns.
+type recordRequest struct {
+	Kind  cluster.Kind `json:"kind"`
+	Value string       `json:"value"`
+}
+
+// clusterRecordsResponse is what this instance publishes, by kind. Every known
+// kind is present, so a console never has to tell "none" from "not asked".
+type clusterRecordsResponse struct {
+	Records map[cluster.Kind][]string `json:"records"`
+}
+
+// primaryRecord is one record as it is on the primary right now. Owned says
+// the cluster publishes it; the rest are what the import offers to adopt.
+type primaryRecord struct {
+	Value string `json:"value"`
+	Owned bool   `json:"owned"`
+}
+
+type primaryRecordsResponse struct {
+	Records map[cluster.Kind][]primaryRecord `json:"records"`
+}
+
+// importedRecordsResponse reports what an import took. Skipped is a record the
+// cluster already owns, which is the normal answer to importing twice.
+type importedRecordsResponse struct {
+	Imported int `json:"imported"`
+	Skipped  int `json:"skipped"`
+}
+
+// conflictResponse is one name two members both claim. It is recomputed from
+// the stored contributions on every request rather than persisted: Merge is a
+// pure function, so the answer cannot drift from what the next apply will do.
+type conflictResponse struct {
+	Kind    cluster.Kind `json:"kind"`
+	Name    string       `json:"name"`
+	Winner  string       `json:"winner"`
+	Loser   string       `json:"loser"`
+	Kept    string       `json:"kept"`
+	Dropped string       `json:"dropped"`
+}
+
 type memberRequest struct {
 	Name     string         `json:"name"`
 	URL      string         `json:"url"`
@@ -531,4 +598,158 @@ type identityResponse struct {
 	Version    string        `json:"version"`
 	Generation int64         `json:"generation"`
 	Scope      cluster.Scope `json:"scope"`
+}
+
+// fleetResponse is one dashboard across the cluster. Configured is false on an
+// instance that has never been named, the same way clusterSelfResponse is.
+type fleetResponse struct {
+	Configured bool                `json:"configured"`
+	Sites      []fleetSiteResponse `json:"sites"`
+}
+
+// fleetSiteResponse is one site. This one is read at the moment of the request;
+// every other is whatever it last said about itself, kept when it goes quiet.
+type fleetSiteResponse struct {
+	MemberID int64  `json:"memberId"`
+	Name     string `json:"name"`
+	URL      string `json:"url"`
+	IsSelf   bool   `json:"isSelf"`
+	Enabled  bool   `json:"enabled"`
+	Paired   bool   `json:"paired"`
+	Stale    bool   `json:"stale"`
+	// Version is what the site reported, empty on a peer that has not answered.
+	Version    string `json:"version"`
+	Generation int64  `json:"generation"`
+	// Peers is how many other sites that one polls, which is how a mesh shows up as a mesh.
+	Peers     int                  `json:"peers"`
+	Published map[cluster.Kind]int `json:"published"`
+	Run       *fleetRunResponse    `json:"run"`
+	// ReportedAt is when the status arrived. Null on this site, read now, and
+	// on a peer that has never answered.
+	ReportedAt *time.Time `json:"reportedAt"`
+}
+
+// fleetRunResponse is a site's last sync, the only part of a run that crosses
+// the cluster: one run, not a history, because this is not a log collector.
+type fleetRunResponse struct {
+	At         time.Time `json:"at"`
+	DurationMs int64     `json:"durationMs"`
+	Source     string    `json:"source"`
+	Success    bool      `json:"success"`
+	Error      string    `json:"error"`
+	Replicas   int       `json:"replicas"`
+	Failed     int       `json:"failed"`
+}
+
+func newSelfSite(member store.Member, status peer.Status) fleetSiteResponse {
+	return fleetSiteResponse{
+		MemberID:   member.ID,
+		Name:       member.Name,
+		URL:        member.URL,
+		IsSelf:     true,
+		Enabled:    member.Enabled,
+		Paired:     true,
+		Version:    status.Version,
+		Generation: status.Generation,
+		Peers:      status.Peers,
+		Published:  status.Published,
+		Run:        newFleetRun(status.Run),
+	}
+}
+
+// newPeerSite reports a peer that has never answered as a site with no version
+// and no run, rather than as a site at version "" that ran at the epoch.
+func newPeerSite(
+	member store.Member,
+	status store.MemberStatus,
+	reported bool,
+	staleAfter time.Duration,
+) fleetSiteResponse {
+	site := fleetSiteResponse{
+		MemberID:   member.ID,
+		Name:       member.Name,
+		URL:        member.URL,
+		Enabled:    member.Enabled,
+		Paired:     member.Paired(),
+		Stale:      memberIsStale(member, staleAfter, time.Now().UTC()),
+		Generation: member.Generation,
+		Published:  map[cluster.Kind]int{},
+	}
+
+	if !reported {
+		return site
+	}
+
+	site.Version = status.Version
+	site.Peers = status.Peers
+	site.ReportedAt = &status.ReceivedAt
+
+	if status.Published != nil {
+		site.Published = status.Published
+	}
+
+	if status.Run != nil {
+		site.Run = &fleetRunResponse{
+			At:         status.Run.At,
+			DurationMs: status.Run.Duration.Milliseconds(),
+			Source:     status.Run.Source,
+			Success:    status.Run.Success,
+			Error:      status.Run.Error,
+			Replicas:   status.Run.Replicas,
+			Failed:     status.Run.Failed,
+		}
+	}
+
+	return site
+}
+
+func newFleetRun(run *peer.StatusRun) *fleetRunResponse {
+	if run == nil {
+		return nil
+	}
+
+	return &fleetRunResponse{
+		At:         run.At,
+		DurationMs: run.DurationMs,
+		Source:     run.Source,
+		Success:    run.Success,
+		Error:      run.Error,
+		Replicas:   run.Replicas,
+		Failed:     run.Failed,
+	}
+}
+
+// eventResponse is one conflict or drift, with how often the same one came
+// back. Occurrences is why a standing conflict is a row that counts up rather
+// than a row per run: the history stays readable.
+type eventResponse struct {
+	ID   int64        `json:"id"`
+	Type string       `json:"type"`
+	Kind cluster.Kind `json:"kind"`
+	Name string       `json:"name"`
+	// Winner and Loser are member names on a conflict, and empty on a drift:
+	// what a drift lost to is the cluster, not another member.
+	Winner      string    `json:"winner"`
+	Loser       string    `json:"loser"`
+	Kept        string    `json:"kept"`
+	Dropped     string    `json:"dropped"`
+	Occurrences int64     `json:"occurrences"`
+	FirstAt     time.Time `json:"firstAt"`
+	LastAt      time.Time `json:"lastAt"`
+}
+
+func newEventResponse(event store.Event) eventResponse {
+	return eventResponse{
+		ID:          event.ID,
+		Type:        event.Type,
+		Kind:        event.Kind,
+		Name:        event.Name,
+		Winner:      event.Winner,
+		Loser:       event.Loser,
+		Kept:        event.Kept,
+		Dropped:     event.Dropped,
+		Occurrences: event.Occurrences,
+		FirstAt:     event.FirstAt,
+		LastAt:      event.LastAt,
+	}
 }

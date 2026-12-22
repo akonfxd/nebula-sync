@@ -4,6 +4,7 @@ package peer
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/lovelaze/nebula-sync/internal/cluster"
 )
@@ -15,6 +16,8 @@ const (
 	IdentityPath = "/cluster/v1/identity"
 	// RecordsPath is what this instance publishes, and the only route a pull needs.
 	RecordsPath = "/cluster/v1/records"
+	// StatusPath is how a site is doing, for one dashboard across the cluster.
+	StatusPath = "/cluster/v1/status"
 
 	// AuthScheme is the bearer prefix peers present credentials with.
 	AuthScheme = "Bearer"
@@ -69,6 +72,39 @@ type Records struct {
 	Generation int64                     `json:"generation"`
 	Version    string                    `json:"version"`
 	Records    map[cluster.Kind][]string `json:"records"`
+}
+
+// Status is how a site says it is doing: counts and its last run, never the records themselves.
+type Status struct {
+	Name       string               `json:"name"`
+	Version    string               `json:"version"`
+	Generation int64                `json:"generation"`
+	Peers      int                  `json:"peers"`
+	Published  map[cluster.Kind]int `json:"published"`
+	Run        *StatusRun           `json:"run"`
+}
+
+// StatusRun is a site's last recorded sync; nil on one that has never finished a run.
+type StatusRun struct {
+	At         time.Time `json:"at"`
+	DurationMs int64     `json:"durationMs"`
+	Source     string    `json:"source"`
+	Success    bool      `json:"success"`
+	Error      string    `json:"error"`
+	Replicas   int       `json:"replicas"`
+	Failed     int       `json:"failed"`
+}
+
+// MaxStatusError bounds the failure text a site passes on, which nobody reads past a line or two.
+const MaxStatusError = 512
+
+// TruncateError shortens a run error to what a peer will accept, marking that it was cut.
+func TruncateError(message string) string {
+	if len(message) <= MaxStatusError {
+		return message
+	}
+
+	return message[:MaxStatusError] + "..."
 }
 
 // Values returns what the member published for a kind, and whether it said anything at all.

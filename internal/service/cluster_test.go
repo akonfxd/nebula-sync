@@ -35,6 +35,10 @@ func (p *countingPeers) Records(_ context.Context, _, _ string) (*peer.Records, 
 	return &peer.Records{Name: "branch", Records: granted}, nil
 }
 
+func (*countingPeers) Status(_ context.Context, _, _ string) (*peer.Status, error) {
+	return &peer.Status{Name: "branch", Version: "1.2.3"}, nil
+}
+
 // clusterOnlyService is an instance that has been paired with a peer but has no
 // Pi-hole of its own yet - a site somebody set up from the cluster end first.
 func clusterOnlyService(t *testing.T, target sync.Target) (*Service, *countingPeers) {
@@ -152,5 +156,9 @@ func TestPollCluster_doesNotFailARunForAnUnreachablePeer(t *testing.T) {
 type failingPeers struct{}
 
 func (failingPeers) Records(_ context.Context, _, _ string) (*peer.Records, error) {
+	return nil, errors.New("dial tcp: i/o timeout")
+}
+
+func (failingPeers) Status(_ context.Context, _, _ string) (*peer.Status, error) {
 	return nil, errors.New("dial tcp: i/o timeout")
 }

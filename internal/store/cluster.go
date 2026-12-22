@@ -23,6 +23,7 @@ var (
 	ErrInvalidKind     = errors.New("kind must be hosts or cnameRecords")
 	ErrUnreadableValue = errors.New("record does not name anything")
 	ErrMemberURL       = errors.New("url must be http or https and carry a host")
+	ErrStaleAfter      = errors.New("the stale threshold must be at least a minute")
 	// ErrSelfProtected guards the row that names this instance against deletion.
 	ErrSelfProtected = errors.New("the cluster identity of this instance cannot be deleted")
 )
@@ -37,7 +38,9 @@ type Member struct {
 	// HasInboundToken reports a credential of the peer's that this instance accepts.
 	HasInboundToken bool
 	// Scope is what the peer may read here, not what this instance accepts from it.
-	Scope      cluster.Scope
+	Scope cluster.Scope
+	// Accept is the other half of the profile: the kinds taken from this member.
+	Accept     cluster.Scope
 	IsSelf     bool
 	Enabled    bool
 	Priority   int
@@ -52,19 +55,20 @@ func (m Member) Paired() bool {
 	return m.HasOutboundToken && m.HasInboundToken
 }
 
-// MemberInput is a write to the cluster_member table; a nil token or Scope keeps what is stored.
+// MemberInput is a write to the cluster_member table; a nil token, Scope or Accept keeps what is stored.
 type MemberInput struct {
 	Name          string
 	URL           string
 	OutboundToken *string
 	InboundToken  *string
 	Scope         *cluster.Scope
+	Accept        *cluster.Scope
 	IsSelf        bool
 	Enabled       bool
 	Priority      int
 }
 
-const memberColumns = `id, name, url, length(token_enc) > 0, length(token_hash) > 0, scope,
+const memberColumns = `id, name, url, length(token_enc) > 0, length(token_hash) > 0, scope, accept,
 	is_self, enabled, priority, generation, last_seen_at, created_at, updated_at`
 
 // ClusterMembers lists the cluster in the descending priority Merge expects.
@@ -121,10 +125,15 @@ func (s *Store) UpdateClusterMember(ctx context.Context, id int64, input MemberI
 		return nil, err
 	}
 
-	query := `UPDATE cluster_member SET name = ?, url = ?, scope = ?, enabled = ?, priority = ?,
-		updated_at = ? WHERE id = ?`
+	accept, err := scopePayload(input.Accept, current.Accept)
+	if err != nil {
+		return nil, err
+	}
 
-	if _, err := s.db.ExecContext(ctx, query, input.Name, input.URL, scope,
+	query := `UPDATE cluster_member SET name = ?, url = ?, scope = ?, accept = ?, enabled = ?,
+		priority = ?, updated_at = ? WHERE id = ?`
+
+	if _, err := s.db.ExecContext(ctx, query, input.Name, input.URL, scope, accept,
 		input.Enabled, input.Priority, formatTime(nowUTC()), id); err != nil {
 		return nil, memberWriteError(err, current.IsSelf)
 	}
@@ -148,17 +157,25 @@ func (s *Store) createMember(ctx context.Context, q querier, input MemberInput) 
 		return nil, err
 	}
 
+	// A member nobody narrowed accepts everything, which is what an instance
+	// that has only just paired expects of the site it paired with.
+	accept, err := scopePayload(input.Accept, cluster.FullScope())
+	if err != nil {
+		return nil, err
+	}
+
 	outbound, err := s.sealToken(input.OutboundToken)
 	if err != nil {
 		return nil, err
 	}
 
 	now := formatTime(nowUTC())
-	query := `INSERT INTO cluster_member (name, url, token_enc, token_hash, scope, is_self, enabled,
-		priority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	query := `INSERT INTO cluster_member (name, url, token_enc, token_hash, scope, accept, is_self,
+		enabled, priority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	id, err := insertID(ctx, q, query, input.Name, input.URL, outbound,
-		digestToken(input.InboundToken), scope, input.IsSelf, input.Enabled, input.Priority, now, now)
+		digestToken(input.InboundToken), scope, accept, input.IsSelf, input.Enabled, input.Priority,
+		now, now)
 	if err != nil {
 		return nil, memberWriteError(err, input.IsSelf)
 	}
@@ -556,13 +573,13 @@ func memberWriteError(err error, isSelf bool) error {
 func scanMember(row interface{ Scan(...any) error }) (*Member, error) {
 	var (
 		member           Member
-		scope            string
+		scope, accept    string
 		lastSeenAt       sql.NullString
 		created, updated string
 	)
 
 	err := row.Scan(&member.ID, &member.Name, &member.URL, &member.HasOutboundToken,
-		&member.HasInboundToken, &scope, &member.IsSelf, &member.Enabled, &member.Priority,
+		&member.HasInboundToken, &scope, &accept, &member.IsSelf, &member.Enabled, &member.Priority,
 		&member.Generation, &lastSeenAt, &created, &updated)
 
 	switch {
@@ -574,6 +591,10 @@ func scanMember(row interface{ Scan(...any) error }) (*Member, error) {
 
 	if err := json.Unmarshal([]byte(scope), &member.Scope); err != nil {
 		return nil, fmt.Errorf("read cluster member scope: %w", err)
+	}
+
+	if err := json.Unmarshal([]byte(accept), &member.Accept); err != nil {
+		return nil, fmt.Errorf("read cluster member accept: %w", err)
 	}
 
 	if member.CreatedAt, err = parseTime(created); err != nil {

@@ -69,6 +69,16 @@ func (c *Client) Records(ctx context.Context, baseURL, token string) (*Records, 
 	return &records, nil
 }
 
+// Status asks a peer how it is doing, which a pull reads after the records and never instead of them.
+func (c *Client) Status(ctx context.Context, baseURL, token string) (*Status, error) {
+	var status Status
+	if err := c.call(ctx, http.MethodGet, baseURL, StatusPath, token, nil, &status); err != nil {
+		return nil, err
+	}
+
+	return &status, nil
+}
+
 func (c *Client) call(
 	ctx context.Context,
 	method, baseURL, path, token string,
