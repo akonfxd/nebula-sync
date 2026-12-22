@@ -211,6 +211,68 @@ func (_c *Client_GetConfig_Call) RunAndReturn(run func(ctx context.Context) (*mo
 	return _c
 }
 
+// GetConfigDetails provides a mock function for the type Client
+func (_mock *Client) GetConfigDetails(ctx context.Context) (*model.ConfigDetails, error) {
+	ret := _mock.Called(ctx)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetConfigDetails")
+	}
+
+	var r0 *model.ConfigDetails
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context) (*model.ConfigDetails, error)); ok {
+		return returnFunc(ctx)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context) *model.ConfigDetails); ok {
+		r0 = returnFunc(ctx)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.ConfigDetails)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context) error); ok {
+		r1 = returnFunc(ctx)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// Client_GetConfigDetails_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetConfigDetails'
+type Client_GetConfigDetails_Call struct {
+	*mock.Call
+}
+
+// GetConfigDetails is a helper method to define mock.On call
+//   - ctx context.Context
+func (_e *Client_Expecter) GetConfigDetails(ctx any) *Client_GetConfigDetails_Call {
+	return &Client_GetConfigDetails_Call{Call: _e.mock.On("GetConfigDetails", ctx)}
+}
+
+func (_c *Client_GetConfigDetails_Call) Run(run func(ctx context.Context)) *Client_GetConfigDetails_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *Client_GetConfigDetails_Call) Return(configDetails *model.ConfigDetails, err error) *Client_GetConfigDetails_Call {
+	_c.Call.Return(configDetails, err)
+	return _c
+}
+
+func (_c *Client_GetConfigDetails_Call) RunAndReturn(run func(ctx context.Context) (*model.ConfigDetails, error)) *Client_GetConfigDetails_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetTeleporter provides a mock function for the type Client
 func (_mock *Client) GetTeleporter(ctx context.Context) ([]byte, error) {
 	ret := _mock.Called(ctx)

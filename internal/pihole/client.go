@@ -25,6 +25,7 @@ type Client interface {
 	GetTeleporter(ctx context.Context) ([]byte, error)
 	PostTeleporter(ctx context.Context, payload []byte, teleporterRequest *model.PostTeleporterRequest) error
 	GetConfig(ctx context.Context) (configResponse *model.ConfigResponse, err error)
+	GetConfigDetails(ctx context.Context) (configDetails *model.ConfigDetails, err error)
 	PatchConfig(ctx context.Context, patchRequest *model.PatchConfigRequest) error
 	PostRunGravity(ctx context.Context) error
 	String() string
@@ -228,37 +229,53 @@ func (client *client) PostTeleporter(
 func (client *client) GetConfig(ctx context.Context) (*model.ConfigResponse, error) {
 	var configResponse model.ConfigResponse
 	client.logger.Debug().Msg("Get config")
+
+	return &configResponse, client.fetchConfig(ctx, "", &configResponse)
+}
+
+// GetConfigDetails asks for the same configuration with every key wrapped in
+// its value and its flags, which is the only way to learn that a key is pinned
+// to an FTLCONF_ variable before writing to it and being told nothing.
+func (client *client) GetConfigDetails(ctx context.Context) (*model.ConfigDetails, error) {
+	var configDetails model.ConfigDetails
+	client.logger.Debug().Msg("Get config details")
+
+	return &configDetails, client.fetchConfig(ctx, "detailed=true", &configDetails)
+}
+
+func (client *client) fetchConfig(ctx context.Context, query string, out any) error {
 	if err := client.auth.verify(); err != nil {
-		return &configResponse, client.wrapError(err, nil)
+		return client.wrapError(err, nil)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, client.APIPath("config"), nil)
 	if err != nil {
-		return &configResponse, client.wrapError(err, req)
+		return client.wrapError(err, req)
 	}
+	req.URL.RawQuery = query
 	req.Header.Set("Sid", client.auth.sid)
 	req.Header.Set("User-Agent", userAgent)
 
 	response, err := client.httpClient.Do(req)
 	if err != nil {
-		return &configResponse, client.wrapError(err, req)
+		return client.wrapError(err, req)
 	}
 	defer response.Body.Close()
 
 	if err := successfulHTTPStatus(response.StatusCode); err != nil {
-		return &configResponse, client.wrapError(err, req)
+		return client.wrapError(err, req)
 	}
 
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return &configResponse, client.wrapError(err, req)
+		return client.wrapError(err, req)
 	}
 
-	if err := json.Unmarshal(body, &configResponse); err != nil {
-		return &configResponse, client.wrapError(err, req)
+	if err := json.Unmarshal(body, out); err != nil {
+		return client.wrapError(err, req)
 	}
 
-	return &configResponse, client.wrapError(err, req)
+	return nil
 }
 
 func (client *client) PatchConfig(ctx context.Context, patchRequest *model.PatchConfigRequest) error {
