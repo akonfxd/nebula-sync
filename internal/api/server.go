@@ -10,6 +10,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/lovelaze/nebula-sync/internal/api/ui"
+	"github.com/lovelaze/nebula-sync/internal/cluster"
 	"github.com/lovelaze/nebula-sync/internal/config"
 	"github.com/lovelaze/nebula-sync/internal/peer"
 	"github.com/lovelaze/nebula-sync/internal/store"
@@ -35,6 +36,10 @@ type Controller interface {
 	NextRun() time.Time
 	// Syncing reports whether a sync is running right now.
 	Syncing() bool
+	// PrimaryRecords reads the records on this instance's own primary, for the
+	// console's reconcile and import views. It returns sync.ErrNoPrimary when
+	// there is no primary, which for a cluster member is an ordinary state.
+	PrimaryRecords(ctx context.Context) (map[cluster.Kind][]string, error)
 }
 
 // Peers is the other nebula-sync instances, as the api is allowed to reach
@@ -125,6 +130,11 @@ func (s *Server) routes() {
 			r.Get("/profiles", s.profilesHandler)
 			r.Get("/cluster/self", s.clusterSelfHandler)
 			r.Get("/cluster/members", s.clusterMembersHandler)
+			r.Get("/cluster/settings", s.clusterSettingsHandler)
+			r.Get("/cluster/records", s.clusterRecordsHandler)
+			r.Get("/cluster/conflicts", s.clusterConflictsHandler)
+			r.Get("/cluster/status", s.clusterStatusHandler)
+			r.Get("/cluster/events", s.clusterEventsHandler)
 
 			r.Group(func(r chi.Router) {
 				r.Use(adminOnly)
@@ -148,6 +158,12 @@ func (s *Server) routes() {
 				r.Post("/cluster/join-codes", s.createJoinCodeHandler)
 				r.Delete("/cluster/join-codes/{id}", s.deleteJoinCodeHandler)
 				r.Post("/cluster/peers", s.createClusterPeerHandler)
+				r.Put("/cluster/settings", s.updateClusterSettingsHandler)
+				r.Post("/cluster/records", s.createClusterRecordHandler)
+				r.Delete("/cluster/records", s.deleteClusterRecordHandler)
+				r.Get("/cluster/primary-records", s.clusterPrimaryRecordsHandler)
+				r.Post("/cluster/records/import", s.importClusterRecordsHandler)
+				r.Delete("/cluster/events", s.clearClusterEventsHandler)
 
 				r.Get("/users", s.usersHandler)
 				r.Post("/users", s.createUserHandler)
@@ -180,6 +196,7 @@ func (s *Server) peerRoutes() {
 
 			r.Get("/identity", s.peerIdentityHandler)
 			r.Get("/records", s.peerRecordsHandler)
+			r.Get("/status", s.peerStatusHandler)
 		})
 	})
 }
