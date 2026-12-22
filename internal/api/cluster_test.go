@@ -508,6 +508,93 @@ func TestAPI_peerRoutesRefuseAMalformedAuthorizationHeader(t *testing.T) {
 	}
 }
 
+// admitPeer runs the receiving half of a pairing and returns the credential the
+// peer now holds, which is the only way into the routes a pull uses.
+func (a *testAPI) admitPeer(t *testing.T, scope cluster.Scope) string {
+	t.Helper()
+
+	minted := decodeBody[mintedJoinCodeResponse](t, a.do(t, http.MethodPost, "/api/v1/cluster/join-codes",
+		joinCodeRequest{Scope: &scope}))
+	require.NotEmpty(t, minted.Code)
+
+	resp := a.peerDo(t, http.MethodPost, peer.PairPath, "", peer.PairRequest{
+		Code:  minted.Code,
+		Name:  "branch",
+		URL:   "http://branch.test:8080",
+		Token: "token-branch-issued-to-hq",
+	})
+	require.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
+
+	return decodeBody[peer.PairResponse](t, resp).Token
+}
+
+func TestAPI_aPeerReadsTheRecordsThisInstanceOwns(t *testing.T) {
+	api := newTestAPI(t)
+	api.bootstrap(t)
+	api.nameSelf(t)
+
+	token := api.admitPeer(t, cluster.FullScope())
+
+	require.NoError(t, api.store.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
+	require.NoError(t, api.store.AddClusterRecord(t.Context(), cluster.KindCNAMERecords, "files.hq.lan,nas.hq.lan"))
+
+	resp := api.peerDo(t, http.MethodGet, peer.RecordsPath, token, nil)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+
+	records := decodeBody[peer.Records](t, resp)
+	assert.Equal(t, "hq", records.Name)
+	assert.Equal(t, int64(2), records.Generation, "two records were added, so the generation moved twice")
+
+	hosts, published := records.Values(cluster.KindHosts)
+	require.True(t, published)
+	assert.Equal(t, []string{"10.0.0.1 nas.hq.lan"}, hosts)
+
+	cnames, published := records.Values(cluster.KindCNAMERecords)
+	require.True(t, published)
+	assert.Equal(t, []string{"files.hq.lan,nas.hq.lan"}, cnames)
+}
+
+// This is what the per-kind scope is for: a site shares its blocklists with
+// everybody and its internal hostnames with nobody. A narrowed peer has no way
+// to enumerate the kind it was not granted.
+func TestAPI_aNarrowedPeerCannotSeeTheKindItWasNotGranted(t *testing.T) {
+	api := newTestAPI(t)
+	api.bootstrap(t)
+	api.nameSelf(t)
+
+	token := api.admitPeer(t, cluster.Scope{cluster.KindCNAMERecords})
+
+	require.NoError(t, api.store.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
+
+	resp := api.peerDo(t, http.MethodGet, peer.RecordsPath, token, nil)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+
+	assert.NotContains(t, resp.Body.String(), "nas.hq.lan")
+
+	records := decodeBody[peer.Records](t, resp)
+
+	_, published := records.Values(cluster.KindHosts)
+	assert.False(t, published, "a withheld kind is absent, not empty: empty would read as a deletion")
+
+	cnames, published := records.Values(cluster.KindCNAMERecords)
+	assert.True(t, published)
+	assert.Empty(t, cnames, "a granted kind is published even when there is nothing in it")
+}
+
+func TestAPI_theRecordsRouteNeedsAPeerCredential(t *testing.T) {
+	api := newTestAPI(t)
+	api.bootstrap(t)
+	api.nameSelf(t)
+
+	assert.Equal(t, http.StatusUnauthorized,
+		api.peerDo(t, http.MethodGet, peer.RecordsPath, "", nil).Code)
+	assert.Equal(t, http.StatusUnauthorized,
+		api.peerDo(t, http.MethodGet, peer.RecordsPath, "not-a-credential", nil).Code)
+	assert.Equal(t, http.StatusUnauthorized,
+		api.do(t, http.MethodGet, peer.RecordsPath, nil).Code,
+		"a signed-in browser is not a peer")
+}
+
 func namedMember(t *testing.T, members []memberResponse, name string) memberResponse {
 	t.Helper()
 

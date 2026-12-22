@@ -14,22 +14,19 @@ import (
 	"github.com/lovelaze/nebula-sync/version"
 )
 
-// maxResponseBytes caps what a peer can make this instance read. A peer is
-// trusted to be a nebula-sync, not to be a correct one.
+// maxResponseBytes caps what a peer can make this instance read.
 const maxResponseBytes = 1 << 20
 
 var (
 	// ErrPeerURL is an address that cannot be dialled as written.
 	ErrPeerURL = errors.New("peer url must be http or https and carry a host")
-	// ErrPeerResponse is an answer that was not the json this protocol expects,
-	// which usually means the url points at something that is not nebula-sync.
+	// ErrPeerResponse is an answer that was not the json this protocol expects.
 	ErrPeerResponse = errors.New("peer did not answer with a nebula-sync response")
 )
 
 var userAgent = fmt.Sprintf("nebula-sync/%s", version.Version)
 
-// Client calls other nebula-sync instances. It carries no credential of its
-// own: each call is given the one that belongs to the peer it is for.
+// Client calls other nebula-sync instances, with the credential belonging to each peer.
 type Client struct {
 	http *http.Client
 }
@@ -42,9 +39,7 @@ func NewClient(httpClient *http.Client) *Client {
 	return &Client{http: httpClient}
 }
 
-// Pair completes the exchange against a peer that minted a join code. No
-// credential is presented: the code is the authorisation, and it is spent by
-// this call whether or not the caller likes the answer.
+// Pair completes the exchange against a peer that minted a join code, spending the code.
 func (c *Client) Pair(ctx context.Context, baseURL string, request PairRequest) (*PairResponse, error) {
 	var response PairResponse
 	if err := c.call(ctx, http.MethodPost, baseURL, PairPath, "", request, &response); err != nil {
@@ -54,8 +49,7 @@ func (c *Client) Pair(ctx context.Context, baseURL string, request PairRequest) 
 	return &response, nil
 }
 
-// Identity asks a peer who it is, with the credential this instance holds for
-// it. It is the check that pairing actually produced a working pair.
+// Identity asks a peer who it is, and is the check that pairing produced a working pair.
 func (c *Client) Identity(ctx context.Context, baseURL, token string) (*Identity, error) {
 	var identity Identity
 	if err := c.call(ctx, http.MethodGet, baseURL, IdentityPath, token, nil, &identity); err != nil {
@@ -63,6 +57,16 @@ func (c *Client) Identity(ctx context.Context, baseURL, token string) (*Identity
 	}
 
 	return &identity, nil
+}
+
+// Records fetches what a peer publishes, as a plain read: nothing is conditional on the generation.
+func (c *Client) Records(ctx context.Context, baseURL, token string) (*Records, error) {
+	var records Records
+	if err := c.call(ctx, http.MethodGet, baseURL, RecordsPath, token, nil, &records); err != nil {
+		return nil, err
+	}
+
+	return &records, nil
 }
 
 func (c *Client) call(
@@ -123,8 +127,7 @@ func decode(response *http.Response, target any) error {
 	return nil
 }
 
-// peerMessage pulls the error field out of a peer's refusal, falling back to
-// nothing rather than echoing whatever html a reverse proxy answered with.
+// peerMessage pulls the error field out of a peer's refusal, falling back to nothing.
 func peerMessage(reader io.Reader) string {
 	var body struct {
 		Error string `json:"error"`
@@ -137,8 +140,7 @@ func peerMessage(reader io.Reader) string {
 	return body.Error
 }
 
-// encode returns http.NoBody rather than nil for a request with no payload, so
-// the caller never has to hold an invalid reader.
+// encode returns http.NoBody rather than nil for a request with no payload.
 func encode(payload any) (io.Reader, error) {
 	if payload == nil {
 		return http.NoBody, nil
@@ -152,9 +154,7 @@ func encode(payload any) (io.Reader, error) {
 	return bytes.NewReader(encoded), nil
 }
 
-// resolve joins a peer's base url with a protocol path, refusing anything that
-// is not an absolute http address. A relative url here would be a request to
-// this instance itself.
+// resolve joins a peer's base url with a protocol path, refusing anything but absolute http.
 func resolve(baseURL, path string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {

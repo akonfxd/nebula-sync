@@ -179,6 +179,7 @@ func (s *Server) peerRoutes() {
 			r.Use(s.peerAuthenticated)
 
 			r.Get("/identity", s.peerIdentityHandler)
+			r.Get("/records", s.peerRecordsHandler)
 		})
 	})
 }

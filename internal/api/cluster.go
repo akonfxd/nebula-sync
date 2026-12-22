@@ -17,17 +17,13 @@ import (
 
 const (
 	defaultJoinCodeTTL = 15 * time.Minute
-	// peerCallTimeout bounds a call to another site. It is generous because the
-	// path runs over somebody's vpn, and bounded because an operator is waiting
-	// on the answer.
+	// peerCallTimeout bounds a call to another site, which runs over somebody's vpn.
 	peerCallTimeout = 15 * time.Second
 )
 
 var errPeeringUnavailable = errors.New("this build cannot reach other instances")
 
-// clusterSelfHandler reports this instance's own identity. An instance with no
-// cluster identity is the normal single site case, so it answers 200 with
-// configured false rather than 404.
+// clusterSelfHandler reports this instance's own identity, 200 with configured false when it has none.
 func (s *Server) clusterSelfHandler(w http.ResponseWriter, r *http.Request) {
 	self, err := s.store.ClusterSelf(r.Context())
 
@@ -105,9 +101,7 @@ func (s *Server) updateClusterMemberHandler(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, newMemberResponse(*member))
 }
 
-// deleteClusterMemberHandler is revocation. Removing the row takes away both
-// credentials at once and re-keys nothing else, which is the whole reason the
-// cluster has a token per peer instead of one shared secret.
+// deleteClusterMemberHandler is revocation: the row goes, both credentials with it.
 func (s *Server) deleteClusterMemberHandler(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -123,9 +117,7 @@ func (s *Server) deleteClusterMemberHandler(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// checkClusterMemberHandler presents the stored credential to the peer and
-// reports what came back. It is the only way to tell a pairing that worked from
-// one that merely returned 200.
+// checkClusterMemberHandler presents the stored credential to the peer and reports what came back.
 func (s *Server) checkClusterMemberHandler(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -236,14 +228,7 @@ func (s *Server) deleteJoinCodeHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// createClusterPeerHandler is this side of the pairing exchange: it mints the
-// credential the peer will present here, sends it with the peer's own join
-// code, and keeps the credential the peer sends back.
-//
-// The exchange is not atomic across two sites and cannot be: if the peer
-// accepts and the local write then fails, the peer holds a member this instance
-// does not. The guards below catch the cases that cause that in practice -
-// pairing with yourself, and pairing twice with the same address.
+// createClusterPeerHandler is this side of the pairing exchange, which cannot be atomic across sites.
 func (s *Server) createClusterPeerHandler(w http.ResponseWriter, r *http.Request) {
 	var body peerRequest
 	if !decodeJSON(w, r, &body) {
@@ -267,8 +252,7 @@ func (s *Server) createClusterPeerHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Minted before the call, because the peer stores only its digest and this
-	// instance is the only side that will ever hold it in the clear.
+	// Minted before the call: this instance is the only side that holds it in the clear.
 	inbound, err := store.MintClusterToken()
 	if err != nil {
 		writeStoreError(w, err)
@@ -358,8 +342,7 @@ func sameAddress(left, right string) bool {
 		strings.TrimSuffix(strings.TrimSpace(right), "/"))
 }
 
-// writePairedButUnsaved explains the one asymmetric outcome plainly, because
-// the fix is on this side and the operator cannot guess it from a 409.
+// writePairedButUnsaved explains the one asymmetric outcome, whose fix is on this side.
 func writePairedButUnsaved(w http.ResponseWriter, err error) {
 	if errors.Is(err, store.ErrMemberExists) {
 		writeError(w, http.StatusConflict,
@@ -372,8 +355,7 @@ func writePairedButUnsaved(w http.ResponseWriter, err error) {
 	writeStoreError(w, err)
 }
 
-// writePeerError keeps the peer's own refusal readable instead of flattening
-// every remote failure into a 500 of this instance's own.
+// writePeerError keeps the peer's own refusal readable instead of flattening it to a 500.
 func writePeerError(w http.ResponseWriter, err error) {
 	var refusal *peer.Error
 	if errors.As(err, &refusal) {
@@ -392,9 +374,7 @@ func writePeerError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusBadGateway, "could not reach the peer: "+err.Error())
 }
 
-// peerPairHandler is the other side of the exchange, and the one route a
-// stranger may call. The join code is the whole authorisation: it is one-time,
-// short-lived, and it carries the grant this instance is giving away.
+// peerPairHandler is the other side of the exchange, authorised by the join code alone.
 func (s *Server) peerPairHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.allowPairing(w, r) {
 		return
@@ -411,8 +391,7 @@ func (s *Server) peerPairHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Minted before the code is spent so that the digest stored against the new
-	// member and the token returned to the peer are written in one transaction.
+	// Minted before the code is spent, so the digest and the member are written in one transaction.
 	outbound, err := store.MintClusterToken()
 	if err != nil {
 		writeStoreError(w, err)
@@ -448,9 +427,7 @@ func (s *Server) peerPairHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// peerIdentityHandler answers a peer that holds a credential. The scope it
-// reports is the caller's own grant, so a peer learns it was narrowed from the
-// instance that narrowed it rather than from an empty answer later.
+// peerIdentityHandler answers a peer that holds a credential, echoing the caller's own grant.
 func (s *Server) peerIdentityHandler(w http.ResponseWriter, r *http.Request) {
 	member, ok := memberFrom(r.Context())
 	if !ok {
@@ -474,9 +451,7 @@ func (s *Server) peerIdentityHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// allowPairing rate limits the unauthenticated route. A join code has far too
-// much entropy to guess, so this is not the defence - it is what keeps a
-// stranger from making this instance mint and hash codes all day.
+// allowPairing rate limits the unauthenticated route, which the join code already secures.
 func (s *Server) allowPairing(w http.ResponseWriter, r *http.Request) bool {
 	allowed, retryAfter := s.pairings.allow(clientIP(r))
 	if allowed {
@@ -486,4 +461,45 @@ func (s *Server) allowPairing(w http.ResponseWriter, r *http.Request) bool {
 	writeRetryAfter(w, retryAfter, "too many pairing attempts, try again later")
 
 	return false
+}
+
+// peerRecordsHandler publishes this instance's own records, from cluster_record and never a Pi-hole.
+func (s *Server) peerRecordsHandler(w http.ResponseWriter, r *http.Request) {
+	member, ok := memberFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "peer authentication required")
+
+		return
+	}
+
+	self, err := s.store.ClusterSelf(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+
+		return
+	}
+
+	published := make(map[cluster.Kind][]string, len(cluster.Kinds()))
+
+	for _, kind := range cluster.Kinds() {
+		if !member.Scope.Allows(kind) {
+			continue
+		}
+
+		values, err := s.store.ClusterRecords(r.Context(), kind)
+		if err != nil {
+			writeStoreError(w, err)
+
+			return
+		}
+
+		published[kind] = values
+	}
+
+	writeJSON(w, http.StatusOK, peer.Records{
+		Name:       self.Name,
+		Generation: self.Generation,
+		Version:    version.Version,
+		Records:    published,
+	})
 }

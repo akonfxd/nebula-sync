@@ -73,6 +73,60 @@ func TestClient_IdentityPresentsTheCredentialAsABearerToken(t *testing.T) {
 	assert.Equal(t, int64(4), identity.Generation)
 }
 
+func TestClient_RecordsReadsWhatAPeerPublishes(t *testing.T) {
+	var path, presented string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, presented = r.URL.Path, r.Header.Get("Authorization")
+
+		writeJSON(w, http.StatusOK, Records{
+			Name:       "branch",
+			Generation: 7,
+			Records: map[cluster.Kind][]string{
+				cluster.KindHosts:        {"10.0.0.5 nas.branch.lan"},
+				cluster.KindCNAMERecords: {},
+			},
+		})
+	}))
+	defer server.Close()
+
+	records, err := NewClient(server.Client()).Records(t.Context(), server.URL, "the-token")
+	require.NoError(t, err)
+
+	assert.Equal(t, RecordsPath, path)
+	assert.Equal(t, "Bearer the-token", presented)
+	assert.Equal(t, int64(7), records.Generation)
+
+	hosts, published := records.Values(cluster.KindHosts)
+	assert.True(t, published)
+	assert.Equal(t, []string{"10.0.0.5 nas.branch.lan"}, hosts)
+}
+
+// Withholding a kind and publishing none of it are different answers, and the
+// difference decides whether a consumer deletes what it stored. A map
+// distinguishes them for free; a slice of records would not have.
+func TestClient_RecordsTellsAWithheldKindFromAnEmptyOne(t *testing.T) {
+	// Built by assignment rather than as a literal: the missing key is the
+	// subject of the test, and a literal cannot say that.
+	granted := map[cluster.Kind][]string{}
+	granted[cluster.KindCNAMERecords] = []string{}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, Records{Name: "branch", Records: granted})
+	}))
+	defer server.Close()
+
+	records, err := NewClient(server.Client()).Records(t.Context(), server.URL, "the-token")
+	require.NoError(t, err)
+
+	_, hostsPublished := records.Values(cluster.KindHosts)
+	assert.False(t, hostsPublished, "a kind the credential does not grant is absent, not empty")
+
+	cnames, cnamesPublished := records.Values(cluster.KindCNAMERecords)
+	assert.True(t, cnamesPublished, "a granted kind is published even when the member owns none")
+	assert.Empty(t, cnames)
+}
+
 // A refusal has to come back as the peer's own words. "That code is spent" and
 // "nothing answered at that address" send an operator to different places.
 func TestClient_CarriesThePeersOwnRefusalBack(t *testing.T) {
