@@ -63,11 +63,12 @@ func invoke(client *http.Client, settings config.WebhookRequest) error {
 		return nil
 	}
 
+	// The path, body and header values are where webhook services keep their tokens.
 	log.Debug().
-		Str("url", settings.URL).
+		Str("url", config.RedactURL(settings.URL)).
 		Str("method", settings.Method).
-		Str("body", settings.Body).
-		Interface("headers", settings.Headers).
+		Bool("body", settings.Body != "").
+		Str("headers", config.RedactHeaders(settings.Headers)).
 		Msg("Invoking webhook")
 
 	req, err := http.NewRequestWithContext(

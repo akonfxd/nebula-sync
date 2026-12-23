@@ -1,11 +1,14 @@
 package webhook
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -107,4 +110,34 @@ func TestWebhook(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "webhook returned status 400")
 	})
+}
+
+// The debug line is the one place a webhook's URL, body and headers were written out whole.
+func TestInvoke_logsNeitherTheTokenInTheURLNorTheBodyOrHeaderValues(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	var logged bytes.Buffer
+
+	// The global logger is what invoke writes to, and the line it writes is what is under test.
+	previous := log.Logger
+	log.Logger = zerolog.New(&logged).Level(zerolog.DebugLevel) //nolint:reassign // see above
+
+	defer func() { log.Logger = previous }() //nolint:reassign // restores the global
+
+	require.NoError(t, invoke(ts.Client(), config.WebhookRequest{
+		URL:     ts.URL + "/hooks/url-secret?token=query-secret",
+		Method:  http.MethodPost,
+		Body:    "body-secret",
+		Headers: map[string]string{"Authorization": "Bearer header-secret"},
+	}))
+
+	require.Contains(t, logged.String(), "Invoking webhook")
+	assert.Contains(t, logged.String(), ts.URL, "scheme and host still say where it went")
+
+	for _, secret := range []string{"url-secret", "query-secret", "body-secret", "header-secret"} {
+		assert.NotContains(t, logged.String(), secret)
+	}
 }

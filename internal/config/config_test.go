@@ -207,7 +207,7 @@ func TestConfig_String_RedactsSecrets(t *testing.T) {
 		Sync: &Sync{
 			WebhookSettings: &WebhookSettings{
 				Failure: WebhookRequest{
-					URL:     "http://failure.example.com",
+					URL:     "http://failure.example.com/hooks/url-secret?token=query-secret",
 					Method:  "POST",
 					Body:    "token=body-secret",
 					Headers: map[string]string{"Authorization": "Bearer header-secret"},
@@ -222,6 +222,7 @@ func TestConfig_String_RedactsSecrets(t *testing.T) {
 
 	for _, secret := range []string{
 		"primary-secret", "replica-secret", "body-secret", "header-secret", "key-secret", "admin-secret",
+		"url-secret", "query-secret",
 	} {
 		assert.NotContains(t, out, secret)
 	}
@@ -231,6 +232,21 @@ func TestConfig_String_RedactsSecrets(t *testing.T) {
 	assert.Contains(t, out, "http://failure.example.com")
 	assert.Contains(t, out, "Authorization")
 	assert.Contains(t, out, "AdminUsername:admin")
+}
+
+// Slack, Discord and ntfy put the credential in the path or the query, so only scheme and host may show.
+func TestRedactURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"": "",
+		"https://hooks.slack.com/services/T0/B0/secret": "https://hooks.slack.com/<redacted>",
+		"https://ntfy.sh/my-private-topic":              "https://ntfy.sh/<redacted>",
+		"https://example.com/hook?token=secret":         "https://example.com/<redacted>",
+		"https://user:pass@example.com:8443/":           "https://example.com:8443",
+		"https://example.com":                           "https://example.com",
+		"not a url with secret":                         "<redacted>",
+	} {
+		assert.Equal(t, want, RedactURL(raw), raw)
+	}
 }
 
 func TestSync_String_RendersCron(t *testing.T) {

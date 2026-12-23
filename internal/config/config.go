@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -258,7 +259,7 @@ func (wes WebhookRequest) String() string {
 		redactValue(wes.Body),
 		redactMapValues(wes.Headers),
 		wes.Method,
-		wes.URL,
+		RedactURL(wes.URL),
 	)
 }
 
@@ -280,6 +281,30 @@ func redactValue(value string) string {
 		return ""
 	}
 	return redactedValue
+}
+
+// RedactURL keeps a URL's scheme and host and hides the rest, where webhook services put their secret.
+func RedactURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return redactedValue
+	}
+
+	visible := parsed.Scheme + "://" + parsed.Host
+	if strings.Trim(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		visible += "/" + redactedValue
+	}
+
+	return visible
+}
+
+// RedactHeaders is a header map's keys with every value hidden.
+func RedactHeaders(values map[string]string) string {
+	return redactMapValues(values)
 }
 
 func redactMapValues(values map[string]string) string {
