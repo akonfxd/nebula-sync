@@ -121,6 +121,7 @@
     {#if loading}
       <p class="empty">Loading…</p>
     {:else}
+      <div class="scroll-x">
       <table>
         <thead>
           <tr>
@@ -174,6 +175,7 @@
           {/each}
         </tbody>
       </table>
+      </div>
     {/if}
   </section>
 </div>

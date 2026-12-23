@@ -191,6 +191,10 @@ export interface Member {
   enabled: boolean;
   /** Computed against the configured threshold at the moment of the request. */
   stale: boolean;
+  /** The last poll failed, known at once rather than after the stale window. */
+  unreachable: boolean;
+  pollError: string;
+  pollFailedAt: string | null;
   priority: number;
   generation: number;
   lastSeenAt: string | null;
@@ -275,6 +279,10 @@ export interface FleetSite {
   enabled: boolean;
   paired: boolean;
   stale: boolean;
+  /** This site's last poll of that one failed; never set on this site. */
+  unreachable: boolean;
+  pollError: string;
+  pollFailedAt: string | null;
   /** Empty on a peer that has not answered yet. */
   version: string;
   generation: number;

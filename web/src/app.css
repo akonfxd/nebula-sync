@@ -179,6 +179,11 @@ table {
   border-collapse: collapse;
 }
 
+/* A wide table scrolls inside its card instead of being cut off by the card's rounded overflow. */
+.scroll-x {
+  overflow-x: auto;
+}
+
 th {
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--border);

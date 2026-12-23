@@ -304,6 +304,8 @@
         </p>
       </div>
 
+      <div class="scroll-x">
+
       <table>
         <thead>
           <tr>
@@ -322,14 +324,18 @@
                 <div class="row wrap">
                   <span>{site.name}</span>
                   {#if site.isSelf}<span class="pill">this one</span>{/if}
-                  {#if site.stale}<span class="pill bad">stale</span>{/if}
+                  {#if site.unreachable}
+                    <span class="pill bad" title={site.pollError}>unreachable</span>
+                  {:else if site.stale}
+                    <span class="pill bad">stale</span>
+                  {/if}
                   {#if !site.enabled}<span class="pill">disabled</span>{/if}
                   {#if !site.paired}<span class="pill bad">half paired</span>{/if}
                 </div>
                 <span class="muted small mono">{site.url}</span>
               </td>
               <td class="small mono">{site.version || '—'}</td>
-              <td class="small">{published(site)}</td>
+              <td class="small">{site.isSelf || site.reportedAt !== null ? published(site) : '—'}</td>
               <td class="small">{site.isSelf || site.version ? site.peers : '—'}</td>
               <td class="small">
                 {#if site.run === null}
@@ -357,11 +363,16 @@
                 {:else}
                   {ago(site.reportedAt)}
                 {/if}
+                {#if site.unreachable && site.pollFailedAt !== null}
+                  <div class="bad-text">no answer {ago(site.pollFailedAt)}</div>
+                  <div class="mono">{site.pollError}</div>
+                {/if}
               </td>
             </tr>
           {/each}
         </tbody>
       </table>
+      </div>
     </section>
 
     <section class="card flush">
@@ -373,6 +384,7 @@
       {#if peers.length === 0}
         <p class="empty">No peers yet. Pair with one below.</p>
       {:else}
+        <div class="scroll-x">
         <table>
           <thead>
             <tr>
@@ -399,6 +411,8 @@
                     <span class="pill">disabled</span>
                   {:else if !member.paired}
                     <span class="pill bad">half paired</span>
+                  {:else if member.unreachable}
+                    <span class="pill bad" title={member.pollError}>unreachable</span>
                   {:else if member.stale}
                     <span class="pill bad">stale</span>
                   {:else}
@@ -419,6 +433,7 @@
             {/each}
           </tbody>
         </table>
+        </div>
       {/if}
     </section>
 
@@ -446,6 +461,7 @@
         {/if}
 
         {#if codes.length > 0}
+          <div class="scroll-x">
           <table>
             <thead>
               <tr>
@@ -482,6 +498,7 @@
               {/each}
             </tbody>
           </table>
+          </div>
         {/if}
 
         <form
@@ -559,6 +576,8 @@
       {/each}
     </section>
 
+    <!-- Reading the primary is an admin route, so a viewer is not offered a button that can only fail. -->
+    {#if app.admin}
     <section class="card stack">
       <div class="row spread wrap">
         <div>
@@ -596,7 +615,7 @@
           </div>
         {/each}
 
-        {#if app.admin && unowned > 0}
+        {#if unowned > 0}
           <div class="row">
             <button class="primary" disabled={busy} onclick={importRecords}>
               Adopt {unowned} local record{unowned === 1 ? '' : 's'}
@@ -605,6 +624,7 @@
         {/if}
       {/if}
     </section>
+    {/if}
 
     <section class="card flush">
       <div class="head">
@@ -618,6 +638,7 @@
       {#if conflicts.length === 0}
         <p class="empty">None.</p>
       {:else}
+        <div class="scroll-x">
         <table>
           <thead>
             <tr>
@@ -642,6 +663,7 @@
             {/each}
           </tbody>
         </table>
+        </div>
       {/if}
     </section>
 
@@ -668,6 +690,7 @@
       {#if events.length === 0}
         <p class="empty">Nothing. Every apply so far agreed with the cluster.</p>
       {:else}
+        <div class="scroll-x">
         <table>
           <thead>
             <tr>
@@ -704,6 +727,7 @@
             {/each}
           </tbody>
         </table>
+        </div>
       {/if}
     </section>
 
@@ -845,6 +869,10 @@
 {/if}
 
 <style>
+  .bad-text {
+    color: var(--bad);
+  }
+
   .head {
     padding: 1rem 1rem 0;
   }

@@ -173,6 +173,7 @@
           {status.latest.error || 'The last sync touched no replicas.'}
         </p>
       {:else}
+        <div class="scroll-x">
         <table>
           <thead>
             <tr>
@@ -206,6 +207,7 @@
             {/each}
           </tbody>
         </table>
+        </div>
       {/if}
     </section>
   {/if}
@@ -216,6 +218,7 @@
     {#if runs.length === 0}
       <p class="empty">Nothing has run yet.</p>
     {:else}
+      <div class="scroll-x">
       <table>
         <thead>
           <tr>
@@ -276,6 +279,7 @@
           {/each}
         </tbody>
       </table>
+      </div>
     {/if}
   </section>
 </div>

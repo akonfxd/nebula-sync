@@ -157,6 +157,7 @@
     {:else if instances.length === 0}
       <p class="empty">No instances yet.</p>
     {:else}
+      <div class="scroll-x">
       <table>
         <thead>
           <tr>
@@ -202,6 +203,7 @@
           {/each}
         </tbody>
       </table>
+      </div>
     {/if}
   </section>
 </div>
