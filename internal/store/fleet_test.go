@@ -182,6 +182,52 @@ func TestStore_MarkClusterMemberSeen_recordsTheAnswerAndItsGeneration(t *testing
 	assert.Equal(t, int64(12), seen.Generation)
 }
 
+// A failed poll is recorded without touching what was last seen, so the
+// member's records stay in the merge while it is reported down.
+func TestStore_MarkClusterMemberUnreachable_recordsWhyAndKeepsLastSeen(t *testing.T) {
+	store := namedStore(t, "hq")
+
+	_, err := store.CreateClusterMember(t.Context(), peerInput("branch"))
+	require.NoError(t, err)
+
+	branch := mustMember(t, store, "branch")
+	require.Empty(t, branch.PollError, "a member nobody has polled has not failed")
+	require.Nil(t, branch.PollFailedAt)
+
+	require.NoError(t, store.MarkClusterMemberSeen(t.Context(), branch.ID, 3))
+	require.NoError(t, store.MarkClusterMemberUnreachable(t.Context(), branch.ID, "connection refused"))
+
+	down := mustMember(t, store, "branch")
+	assert.Equal(t, "connection refused", down.PollError)
+	require.NotNil(t, down.PollFailedAt)
+	require.NotNil(t, down.LastSeenAt, "a failed poll does not forget the last answer")
+	assert.Equal(t, int64(3), down.Generation)
+}
+
+// The next answer clears the failure, or a peer that came back would read as down forever.
+func TestStore_MarkClusterMemberSeen_clearsAnEarlierFailedPoll(t *testing.T) {
+	store := namedStore(t, "hq")
+
+	_, err := store.CreateClusterMember(t.Context(), peerInput("branch"))
+	require.NoError(t, err)
+
+	branch := mustMember(t, store, "branch")
+	require.NoError(t, store.MarkClusterMemberUnreachable(t.Context(), branch.ID, "connection refused"))
+	require.NoError(t, store.MarkClusterMemberSeen(t.Context(), branch.ID, 4))
+
+	back := mustMember(t, store, "branch")
+	assert.Empty(t, back.PollError)
+	assert.Nil(t, back.PollFailedAt)
+}
+
+func TestStore_MarkClusterMemberUnreachable_refusesAMemberThatIsNotThere(t *testing.T) {
+	store := namedStore(t, "hq")
+
+	err := store.MarkClusterMemberUnreachable(t.Context(), 404, "gone")
+
+	assert.ErrorIs(t, err, ErrMemberNotFound)
+}
+
 func TestStore_MarkClusterMemberSeen_refusesAMemberThatIsNotThere(t *testing.T) {
 	store := namedStore(t, "hq")
 

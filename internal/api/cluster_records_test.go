@@ -273,6 +273,24 @@ func TestAPI_shorteningTheThresholdMarksAMemberStaleAtOnce(t *testing.T) {
 	assert.Equal(t, seen.LastSeenAt, after.LastSeenAt, "nothing about staleness was written")
 }
 
+func TestMemberIsUnreachable(t *testing.T) {
+	down := store.Member{Enabled: true, HasOutboundToken: true, PollError: "connection refused"}
+	assert.True(t, memberIsUnreachable(down))
+
+	answered := down
+	answered.PollError = ""
+	assert.False(t, memberIsUnreachable(answered))
+
+	// A member switched off is not polled, so an old failure says nothing now.
+	off := down
+	off.Enabled = false
+	assert.False(t, memberIsUnreachable(off))
+
+	self := down
+	self.IsSelf = true
+	assert.False(t, memberIsUnreachable(self))
+}
+
 func TestMemberIsStale(t *testing.T) {
 	now := time.Now().UTC()
 	long := now.Add(-48 * time.Hour)

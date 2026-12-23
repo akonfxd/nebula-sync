@@ -32,6 +32,8 @@ type fakePeers struct {
 	calls     []string
 	statuses  map[string]*peer.Status
 	statusErr map[string]error
+	// duringCall runs inside Records, for a test that needs something to happen mid-poll.
+	duringCall func()
 }
 
 func newFakePeers() *fakePeers {
@@ -62,6 +64,10 @@ func (p *fakePeers) Status(_ context.Context, baseURL, _ string) (*peer.Status, 
 func (p *fakePeers) Records(_ context.Context, baseURL, token string) (*peer.Records, error) {
 	p.calls = append(p.calls, baseURL)
 	p.presented[baseURL] = token
+
+	if p.duringCall != nil {
+		p.duringCall()
+	}
 
 	if err, failed := p.failures[baseURL]; failed {
 		return nil, err
@@ -303,6 +309,57 @@ func TestPoll_keepsTheLastKnownRecordsOfAPeerThatWillNotAnswer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before.LastSeenAt.UTC(), after.LastSeenAt.UTC(),
 		"a failed poll must not look like a successful one")
+}
+
+// A peer that will not answer is reported down on this poll, not after the stale window.
+func TestPoll_recordsWhyAPeerDidNotAnswerAndClearsItWhenItDoes(t *testing.T) {
+	configStore := hqStore(t)
+	branch := addPeer(t, configStore, "branch", 0)
+
+	peers := newFakePeers()
+	peers.fails("branch", errors.New("dial tcp: connection refused"))
+
+	runner := New(configStore, peers)
+
+	_, err := runner.Poll(t.Context())
+	require.NoError(t, err)
+
+	down, err := configStore.ClusterMember(t.Context(), branch.ID)
+	require.NoError(t, err)
+	assert.Contains(t, down.PollError, "connection refused")
+	require.NotNil(t, down.PollFailedAt)
+
+	delete(peers.failures, peerURL("branch"))
+	peers.publishes("branch", 2, owns(cluster.KindHosts, "10.0.0.5 nas.branch.lan"))
+
+	_, err = runner.Poll(t.Context())
+	require.NoError(t, err)
+
+	back, err := configStore.ClusterMember(t.Context(), branch.ID)
+	require.NoError(t, err)
+	assert.Empty(t, back.PollError)
+	assert.Nil(t, back.PollFailedAt)
+}
+
+// A run cancelled mid-poll says nothing about the peer, so it must not mark it down.
+func TestPoll_doesNotMarkAPeerDownWhenTheRunIsCancelled(t *testing.T) {
+	configStore := hqStore(t)
+	branch := addPeer(t, configStore, "branch", 0)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	peers := newFakePeers()
+	peers.fails("branch", context.Canceled)
+	peers.duringCall = cancel
+
+	_, err := New(configStore, peers).Poll(ctx)
+	require.NoError(t, err)
+
+	member, err := configStore.ClusterMember(t.Context(), branch.ID)
+	require.NoError(t, err)
+	assert.Empty(t, member.PollError)
+	assert.Nil(t, member.PollFailedAt)
 }
 
 // A peer that publishes nothing has deleted everything it owned, and that

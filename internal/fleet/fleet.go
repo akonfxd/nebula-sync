@@ -96,6 +96,7 @@ func (r *Runner) pollMember(ctx context.Context, member store.Member) PeerReport
 	records, err := r.peers.Records(callCtx, member.URL, token)
 	if err != nil {
 		report.Err = err
+		r.markUnreachable(ctx, member, err)
 
 		return report
 	}
@@ -128,6 +129,13 @@ func (r *Runner) pollMember(ctx context.Context, member store.Member) PeerReport
 	report.StatusErr = r.pollStatus(ctx, member)
 
 	return report
+}
+
+// markUnreachable records a peer call that failed, on the run's context so a cancelled run marks nobody down.
+func (r *Runner) markUnreachable(ctx context.Context, member store.Member, cause error) {
+	if err := r.store.MarkClusterMemberUnreachable(ctx, member.ID, peer.TruncateError(cause.Error())); err != nil {
+		log.Warn().Err(err).Str("member", member.Name).Msg("Failed to record an unreachable cluster member")
+	}
 }
 
 // pollStatus reads a peer's own report of itself, after its records and never instead of

@@ -46,8 +46,11 @@ type Member struct {
 	Priority   int
 	Generation int64
 	LastSeenAt *time.Time
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// PollError is why the last poll failed, empty once a poll answers again.
+	PollError    string
+	PollFailedAt *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // Paired reports whether trust runs both ways, which takes both credentials.
@@ -69,7 +72,7 @@ type MemberInput struct {
 }
 
 const memberColumns = `id, name, url, length(token_enc) > 0, length(token_hash) > 0, scope, accept,
-	is_self, enabled, priority, generation, last_seen_at, created_at, updated_at`
+	is_self, enabled, priority, generation, last_seen_at, poll_error, poll_failed_at, created_at, updated_at`
 
 // ClusterMembers lists the cluster in the descending priority Merge expects.
 func (s *Store) ClusterMembers(ctx context.Context) ([]Member, error) {
@@ -575,12 +578,13 @@ func scanMember(row interface{ Scan(...any) error }) (*Member, error) {
 		member           Member
 		scope, accept    string
 		lastSeenAt       sql.NullString
+		pollFailedAt     sql.NullString
 		created, updated string
 	)
 
 	err := row.Scan(&member.ID, &member.Name, &member.URL, &member.HasOutboundToken,
 		&member.HasInboundToken, &scope, &accept, &member.IsSelf, &member.Enabled, &member.Priority,
-		&member.Generation, &lastSeenAt, &created, &updated)
+		&member.Generation, &lastSeenAt, &member.PollError, &pollFailedAt, &created, &updated)
 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -605,13 +609,12 @@ func scanMember(row interface{ Scan(...any) error }) (*Member, error) {
 		return nil, err
 	}
 
-	if lastSeenAt.Valid {
-		parsed, err := parseTime(lastSeenAt.String)
-		if err != nil {
-			return nil, err
-		}
+	if member.LastSeenAt, err = parseNullTime(lastSeenAt); err != nil {
+		return nil, err
+	}
 
-		member.LastSeenAt = &parsed
+	if member.PollFailedAt, err = parseNullTime(pollFailedAt); err != nil {
+		return nil, err
 	}
 
 	return &member, nil

@@ -202,6 +202,31 @@ func TestAPI_theDashboardShowsAPairedSiteThatHasNeverAnswered(t *testing.T) {
 	assert.False(t, peerSite.Stale, "it was only just paired")
 }
 
+// A failed poll shows on the dashboard and the member list at once, the stale label only much later.
+func TestAPI_aSiteWhoseLastPollFailedIsReportedUnreachableBeforeItIsStale(t *testing.T) {
+	api := consoleAPI(t)
+	api.admitPeer(t, cluster.FullScope())
+
+	branch := peerMember(t, api, "branch")
+	require.NoError(t, api.store.MarkClusterMemberSeen(t.Context(), branch.ID, 1))
+	require.NoError(t, api.store.MarkClusterMemberUnreachable(t.Context(), branch.ID, "connection refused"))
+
+	response := decodeBody[fleetResponse](t, api.do(t, http.MethodGet, "/api/v1/cluster/status", nil))
+
+	peerSite := siteNamed(t, response, "branch")
+	assert.True(t, peerSite.Unreachable)
+	assert.Equal(t, "connection refused", peerSite.PollError)
+	assert.NotNil(t, peerSite.PollFailedAt)
+	assert.False(t, peerSite.Stale, "it answered a moment ago")
+
+	assert.False(t, siteNamed(t, response, "hq").Unreachable, "this site is read, not polled")
+
+	members := decodeBody[[]memberResponse](t, api.do(t, http.MethodGet, "/api/v1/cluster/members", nil))
+	for _, member := range members {
+		assert.Equal(t, member.Name == "branch", member.Unreachable, member.Name)
+	}
+}
+
 // An install that was never named is a single site, and the dashboard says so
 // the same way every other cluster screen does.
 func TestAPI_theDashboardIsOffOnAnInstanceThatWasNeverNamed(t *testing.T) {

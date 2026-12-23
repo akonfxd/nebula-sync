@@ -107,11 +107,23 @@ func (s *Store) contributionsByMember(
 
 // MarkClusterMemberSeen records that a peer answered, and with which generation.
 func (s *Store) MarkClusterMemberSeen(ctx context.Context, id, generation int64) error {
-	query := `UPDATE cluster_member SET generation = ?, last_seen_at = ? WHERE id = ?`
+	query := `UPDATE cluster_member SET generation = ?, last_seen_at = ?, poll_error = '', poll_failed_at = NULL WHERE id = ?`
 
 	result, err := s.db.ExecContext(ctx, query, generation, formatTime(nowUTC()), id)
 	if err != nil {
 		return fmt.Errorf("mark cluster member seen: %w", err)
+	}
+
+	return expectOneRow(result, ErrMemberNotFound)
+}
+
+// MarkClusterMemberUnreachable records a failed poll, keeping last_seen_at and every stored contribution.
+func (s *Store) MarkClusterMemberUnreachable(ctx context.Context, id int64, reason string) error {
+	query := `UPDATE cluster_member SET poll_error = ?, poll_failed_at = ? WHERE id = ?`
+
+	result, err := s.db.ExecContext(ctx, query, reason, formatTime(nowUTC()), id)
+	if err != nil {
+		return fmt.Errorf("mark cluster member unreachable: %w", err)
 	}
 
 	return expectOneRow(result, ErrMemberNotFound)

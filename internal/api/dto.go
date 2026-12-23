@@ -415,31 +415,43 @@ type memberResponse struct {
 	Enabled     bool `json:"enabled"`
 	// Stale is computed against the configured threshold at the moment of the
 	// request, never stored: shortening the threshold has to show at once.
-	Stale      bool       `json:"stale"`
-	Priority   int        `json:"priority"`
-	Generation int64      `json:"generation"`
-	LastSeenAt *time.Time `json:"lastSeenAt"`
-	UpdatedAt  time.Time  `json:"updatedAt"`
+	Stale bool `json:"stale"`
+	// Unreachable is the last poll failing, which is known at once, unlike Stale.
+	Unreachable  bool       `json:"unreachable"`
+	PollError    string     `json:"pollError"`
+	PollFailedAt *time.Time `json:"pollFailedAt"`
+	Priority     int        `json:"priority"`
+	Generation   int64      `json:"generation"`
+	LastSeenAt   *time.Time `json:"lastSeenAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
 }
 
 func newMemberResponse(member store.Member, staleAfter time.Duration) memberResponse {
 	return memberResponse{
-		ID:          member.ID,
-		Name:        member.Name,
-		URL:         member.URL,
-		Scope:       member.Scope,
-		Accept:      member.Accept,
-		Paired:      member.Paired(),
-		CanPoll:     member.HasOutboundToken,
-		CanBePolled: member.HasInboundToken,
-		IsSelf:      member.IsSelf,
-		Enabled:     member.Enabled,
-		Stale:       memberIsStale(member, staleAfter, time.Now().UTC()),
-		Priority:    member.Priority,
-		Generation:  member.Generation,
-		LastSeenAt:  member.LastSeenAt,
-		UpdatedAt:   member.UpdatedAt,
+		ID:           member.ID,
+		Name:         member.Name,
+		URL:          member.URL,
+		Scope:        member.Scope,
+		Accept:       member.Accept,
+		Paired:       member.Paired(),
+		CanPoll:      member.HasOutboundToken,
+		CanBePolled:  member.HasInboundToken,
+		IsSelf:       member.IsSelf,
+		Enabled:      member.Enabled,
+		Stale:        memberIsStale(member, staleAfter, time.Now().UTC()),
+		Unreachable:  memberIsUnreachable(member),
+		PollError:    member.PollError,
+		PollFailedAt: member.PollFailedAt,
+		Priority:     member.Priority,
+		Generation:   member.Generation,
+		LastSeenAt:   member.LastSeenAt,
+		UpdatedAt:    member.UpdatedAt,
 	}
+}
+
+// memberIsUnreachable reports a polled member whose last poll failed; a disabled one is not polled.
+func memberIsUnreachable(member store.Member) bool {
+	return !member.IsSelf && member.Enabled && member.PollError != ""
 }
 
 // memberIsStale reports a member that has not answered for longer than the
@@ -617,6 +629,10 @@ type fleetSiteResponse struct {
 	Enabled  bool   `json:"enabled"`
 	Paired   bool   `json:"paired"`
 	Stale    bool   `json:"stale"`
+	// Unreachable is this site's last poll of that one failing, never set on this site.
+	Unreachable  bool       `json:"unreachable"`
+	PollError    string     `json:"pollError"`
+	PollFailedAt *time.Time `json:"pollFailedAt"`
 	// Version is what the site reported, empty on a peer that has not answered.
 	Version    string `json:"version"`
 	Generation int64  `json:"generation"`
@@ -674,6 +690,12 @@ func newPeerSite(
 		Stale:      memberIsStale(member, staleAfter, time.Now().UTC()),
 		Generation: member.Generation,
 		Published:  map[cluster.Kind]int{},
+	}
+
+	if memberIsUnreachable(member) {
+		site.Unreachable = true
+		site.PollError = member.PollError
+		site.PollFailedAt = member.PollFailedAt
 	}
 
 	if !reported {
