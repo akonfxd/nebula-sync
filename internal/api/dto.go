@@ -457,7 +457,7 @@ func memberIsStale(member store.Member, staleAfter time.Duration, now time.Time)
 	return now.Sub(since) > staleAfter
 }
 
-// clusterSettingsResponse is the Advanced tab's own configuration
+// clusterSettingsResponse is the Advanced tab's own configuration.
 type clusterSettingsResponse struct {
 	StaleAfterMinutes int `json:"staleAfterMinutes"`
 }
