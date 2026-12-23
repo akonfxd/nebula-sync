@@ -4,6 +4,7 @@ import type {
   ClusterSelf,
   ClusterSettings,
   Conflict,
+  Pending,
   Fleet,
   Identity,
   ImportReport,
@@ -157,6 +158,8 @@ export const api = {
   deleteJoinCode: (id: number) => request<void>('DELETE', `/cluster/join-codes/${id}`),
   pairWithPeer: (url: string, code: string, scope: RecordKind[], priority: number) =>
     request<PeerResult>('POST', '/cluster/peers', { url, code, scope, priority }),
+  pairWithInvite: (invite: string, scope: RecordKind[], priority: number) =>
+    request<PeerResult>('POST', '/cluster/peers', { invite, scope, priority }),
 
   clusterSettings: () => request<ClusterSettings>('GET', '/cluster/settings'),
   setClusterSettings: (staleAfterMinutes: number) =>
@@ -175,6 +178,16 @@ export const api = {
   primaryRecords: () => request<PrimaryRecords>('GET', '/cluster/primary-records'),
   importRecords: () => request<ImportReport>('POST', '/cluster/records/import'),
   conflicts: () => request<Conflict[]>('GET', '/cluster/conflicts'),
+  pending: () => request<Pending>('GET', '/cluster/pending'),
+  decideTie: (kind: RecordKind, name: string, member: string) =>
+    request<void>('PUT', '/cluster/decisions', { kind, name, member }),
+  undoDecision: (kind: RecordKind, name: string) =>
+    request<void>(
+      'DELETE',
+      `/cluster/decisions?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(name)}`,
+    ),
+  dismissLocal: (kind: RecordKind, value: string) =>
+    request<void>('POST', '/cluster/pending/dismiss', { kind, value }),
   fleet: () => request<Fleet>('GET', '/cluster/status'),
   clusterEvents: () => request<ClusterEvent[]>('GET', '/cluster/events'),
   clearClusterEvents: () => request<void>('DELETE', '/cluster/events'),

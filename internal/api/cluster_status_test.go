@@ -53,7 +53,7 @@ func counts(held ...kindCount) map[cluster.Kind]int {
 
 // peerMember reads the member row a pairing created, for the tests that have to
 // write a status against its id.
-func peerMember(t *testing.T, api *testAPI, name string) store.Member {
+func peerMember(t *testing.T, api *testAPI, name string) store.Member { //nolint:unparam // names the member meant
 	t.Helper()
 
 	members, err := api.store.ClusterMembers(t.Context())

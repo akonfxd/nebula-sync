@@ -1,5 +1,6 @@
-# intellij
-.idea
+# intellij: keep the shared run configurations, drop per-user state
+.idea/*
+!.idea/runConfigurations/
 
 # Binaries for programs and plugins
 *.exe

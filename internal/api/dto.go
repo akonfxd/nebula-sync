@@ -518,6 +518,41 @@ type conflictResponse struct {
 	Loser   string       `json:"loser"`
 	Kept    string       `json:"kept"`
 	Dropped string       `json:"dropped"`
+	// Tie is two equal priorities, which an administrator settles; Decided is one they have.
+	Tie     bool `json:"tie"`
+	Decided bool `json:"decided"`
+}
+
+func newConflictResponse(conflict cluster.Conflict) conflictResponse {
+	return conflictResponse{
+		Kind:    conflict.Kind,
+		Name:    conflict.Name,
+		Winner:  conflict.Winner,
+		Loser:   conflict.Loser,
+		Kept:    conflict.Kept,
+		Dropped: conflict.Dropped,
+		Tie:     conflict.Tie,
+		Decided: conflict.Decided,
+	}
+}
+
+// pendingResponse is what is waiting on an administrator: undecided ties and records nobody put there.
+type pendingResponse struct {
+	Ties  []conflictResponse    `json:"ties"`
+	Local []localRecordResponse `json:"local"`
+}
+
+type localRecordResponse struct {
+	Kind        cluster.Kind `json:"kind"`
+	Value       string       `json:"value"`
+	FirstSeenAt time.Time    `json:"firstSeenAt"`
+}
+
+// decisionRequest settles one tie by naming the member to keep the name.
+type decisionRequest struct {
+	Kind   cluster.Kind `json:"kind"`
+	Name   string       `json:"name"`
+	Member string       `json:"member"`
 }
 
 type memberRequest struct {
@@ -578,6 +613,8 @@ func newJoinCodeResponse(code store.JoinCode) joinCodeResponse {
 type mintedJoinCodeResponse struct {
 	joinCodeResponse
 	Code string `json:"code"`
+	// Invite is the code and this site's address in one string, empty while the site has no address.
+	Invite string `json:"invite"`
 }
 
 type joinCodeRequest struct {
@@ -590,8 +627,10 @@ type joinCodeRequest struct {
 // a code the other instance minted. Scope and Priority are what this side
 // grants the peer; what the peer grants back rides on the code.
 type peerRequest struct {
-	URL      string         `json:"url"`
-	Code     string         `json:"code"`
+	URL  string `json:"url"`
+	Code string `json:"code"`
+	// Invite stands in for URL and Code together, and is refused alongside either.
+	Invite   string         `json:"invite"`
 	Scope    *cluster.Scope `json:"scope"`
 	Priority *int           `json:"priority"`
 }

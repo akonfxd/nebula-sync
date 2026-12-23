@@ -42,6 +42,7 @@ func (s *Store) ClusterMergeInput(ctx context.Context, kind cluster.Kind) ([]clu
 			contributions = append(contributions, cluster.Contribution{
 				Member:     member.Name,
 				Generation: member.Generation,
+				Priority:   member.Priority,
 				Values:     own,
 			})
 
@@ -58,6 +59,7 @@ func (s *Store) ClusterMergeInput(ctx context.Context, kind cluster.Kind) ([]clu
 		}
 
 		contribution.Member = member.Name
+		contribution.Priority = member.Priority
 		contributions = append(contributions, contribution)
 	}
 

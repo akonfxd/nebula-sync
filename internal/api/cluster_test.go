@@ -137,6 +137,53 @@ func TestAPI_pairingKeepsOneCredentialAndIssuesTheOther(t *testing.T) {
 	assert.Equal(t, "token-branch-issued-to-hq", stored)
 }
 
+// The invite is the code plus this site's own address, so the other side pastes one thing.
+func TestAPI_aMintedJoinCodeComesWithAnInvite(t *testing.T) {
+	api := newTestAPI(t)
+	api.bootstrap(t)
+	api.nameSelf(t)
+
+	minted := decodeBody[mintedJoinCodeResponse](t,
+		api.do(t, http.MethodPost, "/api/v1/cluster/join-codes", joinCodeRequest{}))
+
+	assert.Equal(t, minted.Code+"@"+selfURL, minted.Invite)
+}
+
+func TestAPI_pairingAcceptsAnInviteInPlaceOfAnAddressAndACode(t *testing.T) {
+	api := newTestAPI(t)
+	api.bootstrap(t)
+	api.nameSelf(t)
+
+	api.peers.pairReply = &peer.PairResponse{Name: "branch", Token: "token", Scope: cluster.FullScope()}
+
+	resp := api.do(t, http.MethodPost, "/api/v1/cluster/peers",
+		peerRequest{Invite: "the-code@http://branch.test:8080"})
+	require.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
+
+	require.Len(t, api.peers.pairCalls, 1)
+	assert.Equal(t, "the-code", api.peers.pairCalls[0].Code)
+	assert.Equal(t, "http://branch.test:8080", decodeBody[peerResponse](t, resp).Member.URL)
+}
+
+// An invite next to an address or a code is two answers to one question; neither is guessed at.
+func TestAPI_pairingRefusesAnInviteThatIsNotOneOrIsNotAlone(t *testing.T) {
+	api := newTestAPI(t)
+	api.bootstrap(t)
+	api.nameSelf(t)
+
+	for _, body := range []peerRequest{
+		{Invite: "a-bare-code"},
+		{Invite: "the-code@branch.test:8080"},
+		{Invite: "the-code@http://branch.test:8080", Code: "other-code"},
+		{Invite: "the-code@http://branch.test:8080", URL: "http://elsewhere.test:8080"},
+	} {
+		resp := api.do(t, http.MethodPost, "/api/v1/cluster/peers", body)
+		assert.Equal(t, http.StatusBadRequest, resp.Code, "%+v: %s", body, resp.Body.String())
+	}
+
+	assert.Empty(t, api.peers.pairCalls, "nothing is sent to a peer on a refused invite")
+}
+
 // This is the receiving half, driven over the wire rather than through the
 // store: a stranger calls in with a code the console minted, and leaves with a
 // working credential.

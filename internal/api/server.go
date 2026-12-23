@@ -135,6 +135,7 @@ func (s *Server) routes() {
 			r.Get("/cluster/conflicts", s.clusterConflictsHandler)
 			r.Get("/cluster/status", s.clusterStatusHandler)
 			r.Get("/cluster/events", s.clusterEventsHandler)
+			r.Get("/cluster/pending", s.clusterPendingHandler)
 
 			r.Group(func(r chi.Router) {
 				r.Use(adminOnly)
@@ -164,6 +165,9 @@ func (s *Server) routes() {
 				r.Get("/cluster/primary-records", s.clusterPrimaryRecordsHandler)
 				r.Post("/cluster/records/import", s.importClusterRecordsHandler)
 				r.Delete("/cluster/events", s.clearClusterEventsHandler)
+				r.Put("/cluster/decisions", s.decideClusterTieHandler)
+				r.Delete("/cluster/decisions", s.undoClusterDecisionHandler)
+				r.Post("/cluster/pending/dismiss", s.dismissLocalRecordHandler)
 
 				r.Get("/users", s.usersHandler)
 				r.Post("/users", s.createUserHandler)

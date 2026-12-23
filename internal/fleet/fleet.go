@@ -217,8 +217,37 @@ func (r *Runner) Apply(ctx context.Context, primary pihole.Client) error {
 
 	logApply(plans)
 	r.recordEvents(ctx, plans)
+	r.recordLocal(ctx, plans)
 
 	return nil
+}
+
+// recordLocal files what is on the primary that no member put there, for the console to ask about.
+// Like the history, it warns rather than fails: the records are already written.
+func (r *Runner) recordLocal(ctx context.Context, plans []plan) {
+	for _, kindPlan := range plans {
+		if err := r.store.SaveClusterLocalRecords(ctx, kindPlan.kind, localOnly(kindPlan.result)); err != nil {
+			log.Warn().Err(err).Str("kind", string(kindPlan.kind)).Msg("Failed to record local records")
+		}
+	}
+}
+
+// localOnly is what the apply left on the Pi-hole without owning: hand-added, not merged.
+func localOnly(result cluster.Result) []string {
+	owned := make(map[string]bool, len(result.Footprint))
+	for _, value := range result.Footprint {
+		owned[value] = true
+	}
+
+	local := []string{}
+
+	for _, value := range result.Final {
+		if !owned[value] {
+			local = append(local, value)
+		}
+	}
+
+	return local
 }
 
 // recordEvents files what this apply saw. It runs after the write and warns
@@ -326,7 +355,12 @@ func (r *Runner) planKind(ctx context.Context, kind cluster.Kind, onPiHole []str
 		return plan{}, err
 	}
 
-	merged, conflicts := cluster.Merge(kind, contributions)
+	decisions, err := r.store.ClusterDecisions(ctx, kind)
+	if err != nil {
+		return plan{}, err
+	}
+
+	merged, conflicts := cluster.Resolve(kind, contributions, decisions)
 
 	return plan{
 		kind:      kind,

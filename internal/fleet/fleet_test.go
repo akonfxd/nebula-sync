@@ -717,6 +717,66 @@ func TestApply_reportsAContestedNameAndKeepsTheHigherPriorityClaim(t *testing.T)
 	assert.Equal(t, []string{"10.0.0.6 shared.lan"}, losing)
 }
 
+// An administrator's answer to a tie is what reaches the primary, and the conflict says it was decided.
+func TestApply_writesTheMemberAnAdministratorChoseForATie(t *testing.T) {
+	configStore := hqStore(t)
+	addPeer(t, configStore, "branch", 0)
+
+	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.10 app.lan"))
+
+	peers := newFakePeers()
+	peers.publishes("branch", 1, owns(cluster.KindHosts, "10.0.0.20 app.lan"))
+
+	var written *model.PatchConfigRequest
+
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().Return(primaryWith(nil, nil), nil)
+	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).
+		Run(func(_ context.Context, request *model.PatchConfigRequest) { written = request }).
+		Once().Return(nil)
+
+	runner := New(configStore, peers)
+	_, err := runner.Poll(t.Context())
+	require.NoError(t, err)
+
+	require.NoError(t, configStore.SetClusterDecision(t.Context(), cluster.KindHosts, "app.lan", "branch"))
+	require.NoError(t, runner.Apply(t.Context(), primary))
+
+	require.NotNil(t, written)
+	assert.Equal(t, []string{"10.0.0.20 app.lan"}, written.Config.DNS[string(cluster.KindHosts)],
+		"without the decision this site would keep its own record, as an undecided tie does")
+
+	events, err := configStore.ClusterEvents(t.Context(), 10)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	assert.Equal(t, "branch", events[0].Winner)
+}
+
+// A record nobody in the cluster wrote is filed for the console to ask about; owned ones are not.
+func TestApply_filesWhatIsOnThePrimaryThatNoMemberPutThere(t *testing.T) {
+	configStore := hqStore(t)
+
+	require.NoError(t, configStore.AddClusterRecord(t.Context(), cluster.KindHosts, "10.0.0.1 nas.hq.lan"))
+
+	primary := piholemock.NewClient(t)
+	primary.EXPECT().GetConfigDetails(mock.Anything).Once().Return(
+		primaryWith([]string{"192.168.1.5 printer.local"}, []string{"tv.local,tv.box.local"}), nil)
+	primary.EXPECT().PatchConfig(mock.Anything, mock.Anything).Once().Return(nil)
+
+	require.NoError(t, New(configStore, newFakePeers()).Apply(t.Context(), primary))
+
+	waiting, err := configStore.ClusterLocalRecords(t.Context())
+	require.NoError(t, err)
+
+	values := []string{}
+	for _, record := range waiting {
+		values = append(values, record.Value)
+	}
+
+	assert.ElementsMatch(t, []string{"192.168.1.5 printer.local", "tv.local,tv.box.local"}, values,
+		"the cluster's own nas.hq.lan is on the primary too, and is not asked about")
+}
+
 // A footprint written before a patch that then failed would claim records the
 // Pi-hole never received, and the next run would treat them as deleted.
 func TestApply_doesNotRememberAFootprintItFailedToWrite(t *testing.T) {

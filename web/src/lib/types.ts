@@ -223,6 +223,8 @@ export interface JoinCode {
 /** The code itself is shown once, on the response that minted it. */
 export interface MintedJoinCode extends JoinCode {
   code: string;
+  /** The code and this site's address as one string; empty while the site has no address. */
+  invite: string;
 }
 
 /** What a peer answered when asked who it is, with the credential held for it. */
@@ -268,6 +270,22 @@ export interface Conflict {
   loser: string;
   kept: string;
   dropped: string;
+  /** Equal priorities, which an administrator settles; decided once they have. */
+  tie: boolean;
+  decided: boolean;
+}
+
+/** A record on the primary that no cluster member put there. */
+export interface LocalRecord {
+  kind: RecordKind;
+  value: string;
+  firstSeenAt: string;
+}
+
+/** What is waiting on an administrator: undecided ties and records nobody put there. */
+export interface Pending {
+  ties: Conflict[];
+  local: LocalRecord[];
 }
 
 /** One site on the fleet dashboard: this one read now, every other as it last reported. */

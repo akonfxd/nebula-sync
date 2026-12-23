@@ -8,6 +8,10 @@ type Conflict struct {
 	Loser   string
 	Kept    string
 	Dropped string
+	// Tie is a conflict between equal priorities, which only an administrator can settle.
+	Tie bool
+	// Decided is a tie settled by an administrator's choice, which is the winner.
+	Decided bool
 }
 
 // Merge unions contributions, which must arrive in descending member priority, into one set.

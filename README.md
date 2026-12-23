@@ -447,6 +447,25 @@ attempts per 15 minutes per client address, answering `429` with a
 `/api/v1/schema` exists so clients do not have to hardcode the vocabulary. It
 also reports which sections cannot be synchronized, and why.
 
+## Development in GoLand
+
+`.idea/runConfigurations/` is tracked and holds shell-script configurations,
+grouped under **nebula-sync** in the run menu. They need only Docker: Go 1.26
+and Node 22 run in containers, the versions CI uses.
+
+| configuration | what it does |
+|---|---|
+| **build** | `docker build -t nebula-sync .`: console and binary, exactly as released |
+| **start** | builds, then runs it with SQLite in the `nebula-sync-dev` volume on `http://127.0.0.1:8080`; the setup wizard's token prints in the Run window |
+| **start (postgres)** | builds, then runs [`dev/compose.postgres.yml`](dev/compose.postgres.yml): the same plus a postgres container; in the wizard use host `postgres`, user and database `nebula_sync`, password `nebula-sync-dev` |
+| **stop** | stops either, keeping the data |
+| **reset dev data** | stops either and deletes the dev volumes only, so the next start runs the wizard again |
+| **test** | what `go.yml` runs: console typecheck and build, `go vet`, unit tests |
+| **test (postgres)** | the store suite against a throwaway postgres |
+
+Caches live in `~/.cache/nebula-sync-dev`. The debugger needs a native Go SDK
+(*Settings → Go → GOROOT*), which these configurations deliberately do not.
+
 ## CI and releases
 
 The repository carries workflows for both GitHub Actions and Gitea Actions.

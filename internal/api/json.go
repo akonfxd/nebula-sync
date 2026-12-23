@@ -21,6 +21,8 @@ var (
 		store.ErrProfileNotFound,
 		store.ErrMemberNotFound,
 		store.ErrJoinCodeNotFound,
+		store.ErrDecisionNotFound,
+		store.ErrLocalRecordNotFound,
 	}
 
 	conflictErrors = []error{
@@ -51,6 +53,7 @@ var (
 		store.ErrMemberName,
 		store.ErrMemberURL,
 		store.ErrInvalidKind,
+		store.ErrDecisionName,
 		store.ErrUnreadableValue,
 		store.ErrStaleAfter,
 		errUnknownGravityTable,

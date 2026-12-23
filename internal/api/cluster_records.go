@@ -214,16 +214,16 @@ func (s *Server) clusterConflictsHandler(w http.ResponseWriter, r *http.Request)
 			return
 		}
 
-		_, found := cluster.Merge(kind, contributions)
+		decisions, err := s.store.ClusterDecisions(r.Context(), kind)
+		if err != nil {
+			writeStoreError(w, err)
+
+			return
+		}
+
+		_, found := cluster.Resolve(kind, contributions, decisions)
 		for _, conflict := range found {
-			conflicts = append(conflicts, conflictResponse{
-				Kind:    conflict.Kind,
-				Name:    conflict.Name,
-				Winner:  conflict.Winner,
-				Loser:   conflict.Loser,
-				Kept:    conflict.Kept,
-				Dropped: conflict.Dropped,
-			})
+			conflicts = append(conflicts, newConflictResponse(conflict))
 		}
 	}
 

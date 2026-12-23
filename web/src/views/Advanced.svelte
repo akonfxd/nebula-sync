@@ -11,6 +11,7 @@
     JoinCode,
     Member,
     MintedJoinCode,
+    Pending,
     PrimaryRecord,
     RecordKind,
   } from '../lib/types';
@@ -42,6 +43,8 @@
   let codes = $state<JoinCode[]>([]);
   let records = $state<Record<RecordKind, string[]>>({ hosts: [], cnameRecords: [] });
   let conflicts = $state<Conflict[]>([]);
+  let pending = $state<Pending>({ ties: [], local: [] });
+  const waiting = $derived(pending.ties.length + pending.local.length);
   let fleet = $state<FleetSite[]>([]);
   let events = $state<ClusterEvent[]>([]);
   let staleAfterMinutes = $state(360);
@@ -52,6 +55,10 @@
   let naming = $state({ name: '', url: '' });
   let minted = $state<MintedJoinCode | null>(null);
   let invite = $state({ url: '', code: '' });
+  // What this site hands out, for a code it mints and for a peer it pairs with alike.
+  let grant = $state<{ scope: RecordKind[]; priority: number }>({ scope: [...kinds], priority: 0 });
+  /** An invite carries its own address, so the address field is only needed for a bare code. */
+  const pastedInvite = $derived(invite.code.includes('@'));
   let draft = $state<MemberDraft | null>(null);
   let removing = $state<Member | null>(null);
   let adding = $state<{ kind: RecordKind; value: string } | null>(null);
@@ -87,13 +94,14 @@
         return;
       }
 
-      [members, codes, records, conflicts, fleet, events] = await Promise.all([
+      [members, codes, records, conflicts, fleet, events, pending] = await Promise.all([
         api.members(),
         app.admin ? api.joinCodes() : Promise.resolve([]),
         api.clusterRecords().then((answer) => answer.records),
         api.conflicts(),
         api.fleet().then((answer) => answer.sites),
         api.clusterEvents(),
+        api.pending(),
       ]);
 
       staleAfterMinutes = (await api.clusterSettings()).staleAfterMinutes;
@@ -131,7 +139,7 @@
     busy = true;
 
     try {
-      minted = await api.createJoinCode(kinds, 0);
+      minted = await api.createJoinCode(grant.scope, grant.priority);
       await refresh();
     } catch (error) {
       app.fail(error);
@@ -142,7 +150,9 @@
 
   async function pair() {
     await act('paired', async () => {
-      const result = await api.pairWithPeer(invite.url.trim(), invite.code.trim(), kinds, 0);
+      const result = pastedInvite
+        ? await api.pairWithInvite(invite.code.trim(), grant.scope, grant.priority)
+        : await api.pairWithPeer(invite.url.trim(), invite.code.trim(), grant.scope, grant.priority);
       invite = { url: '', code: '' };
 
       return result;
@@ -293,6 +303,126 @@
         <span class="pill">generation {self?.generation}</span>
       </div>
     </section>
+
+    {#if waiting > 0}
+      <section class="card flush attention">
+        <div class="head row spread">
+          <h2>Needs a decision</h2>
+          <span class="pill bad">{waiting} waiting</span>
+        </div>
+
+        {#if pending.ties.length > 0}
+          <div class="head">
+            <p class="muted small">
+              Two members of equal priority claim the same name. Until somebody chooses, this
+              site keeps the record shown first; a choice applies on the next sync, here only.
+            </p>
+          </div>
+          <div class="scroll-x">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Kept for now</th>
+                  <th>Also claimed</th>
+                  {#if app.admin}<th></th>{/if}
+                </tr>
+              </thead>
+              <tbody>
+                {#each pending.ties as tie (tie.kind + tie.name + tie.loser)}
+                  <tr>
+                    <td class="mono small">{tie.name}</td>
+                    <td class="small">
+                      <span class="mono">{tie.kept}</span>
+                      <span class="muted">from {tie.winner}</span>
+                    </td>
+                    <td class="small">
+                      <span class="mono">{tie.dropped}</span>
+                      <span class="muted">from {tie.loser}</span>
+                    </td>
+                    {#if app.admin}
+                      <td class="row">
+                        <button
+                          class="small"
+                          disabled={busy}
+                          onclick={() =>
+                            act(`${tie.name} stays with ${tie.winner}`, () =>
+                              api.decideTie(tie.kind, tie.name, tie.winner),
+                            )}
+                        >
+                          Keep {tie.winner}
+                        </button>
+                        <button
+                          class="small"
+                          disabled={busy}
+                          onclick={() =>
+                            act(`${tie.name} goes to ${tie.loser} on the next sync`, () =>
+                              api.decideTie(tie.kind, tie.name, tie.loser),
+                            )}
+                        >
+                          Use {tie.loser}
+                        </button>
+                      </td>
+                    {/if}
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+
+        {#if pending.local.length > 0}
+          <div class="head">
+            <p class="muted small">
+              On this site's primary, put there by hand: no cluster member wrote it. Adopting
+              publishes it to every peer; ignoring leaves it on the Pi-hole and stops asking.
+            </p>
+          </div>
+          <div class="scroll-x">
+            <table>
+              <thead>
+                <tr>
+                  <th>Record</th>
+                  <th>Seen since</th>
+                  {#if app.admin}<th></th>{/if}
+                </tr>
+              </thead>
+              <tbody>
+                {#each pending.local as record (record.kind + record.value)}
+                  <tr>
+                    <td class="small">
+                      <span class="mono">{record.value}</span>
+                      <span class="muted">{labels[record.kind]}</span>
+                    </td>
+                    <td class="small">{ago(record.firstSeenAt)}</td>
+                    {#if app.admin}
+                      <td class="row">
+                        <button
+                          class="small"
+                          disabled={busy}
+                          onclick={() =>
+                            act('adopted', () => api.addClusterRecord(record.kind, record.value))}
+                        >
+                          Adopt
+                        </button>
+                        <button
+                          class="small"
+                          disabled={busy}
+                          onclick={() =>
+                            act('ignored', () => api.dismissLocal(record.kind, record.value))}
+                        >
+                          Ignore
+                        </button>
+                      </td>
+                    {/if}
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </section>
+    {/if}
 
     <section class="card flush">
       <div class="head">
@@ -447,16 +577,46 @@
           </p>
         </div>
 
+        <div class="grant">
+          <div class="stack tight">
+            <strong class="small">This site grants the other</strong>
+            {#each kinds as kind (kind)}
+              <label class="check">
+                <input
+                  type="checkbox"
+                  checked={grant.scope.includes(kind)}
+                  onchange={() => (grant.scope = toggle(grant.scope, kind))}
+                />
+                <span>{labels[kind]}</span>
+              </label>
+            {/each}
+          </div>
+          <div>
+            <label for="grant-priority">At priority</label>
+            <input id="grant-priority" type="number" bind:value={grant.priority} />
+            <p class="muted small">Used by the code you mint and by the peer you pair with below.</p>
+          </div>
+        </div>
+
         <div class="row">
           <button disabled={busy} onclick={mint}>Mint a join code</button>
         </div>
 
         {#if minted !== null}
           <div class="code">
-            <p class="mono">{minted.code}</p>
-            <p class="muted small">
-              Shown once. Only its digest was stored, so losing it means minting another.
-            </p>
+            {#if minted.invite !== ''}
+              <p class="mono">{minted.invite}</p>
+              <p class="muted small">
+                Paste this whole invite at the other site. Shown once: only the code's digest
+                was stored, so losing it means minting another.
+              </p>
+            {:else}
+              <p class="mono">{minted.code}</p>
+              <p class="muted small">
+                This site has no address yet, so this is a bare code: the other site also needs
+                this site's address. Shown once.
+              </p>
+            {/if}
           </div>
         {/if}
 
@@ -466,6 +626,7 @@
             <thead>
               <tr>
                 <th>Minted</th>
+                <th>Grants</th>
                 <th>Expires</th>
                 <th>State</th>
                 <th></th>
@@ -475,6 +636,9 @@
               {#each codes as code (code.id)}
                 <tr>
                   <td class="small">{ago(code.createdAt)}</td>
+                  <td class="small">
+                    {code.scope.join(', ') || '—'} · priority {code.priority}
+                  </td>
                   <td class="small">{ago(code.expiresAt)}</td>
                   <td>
                     {#if code.usedAt !== null}
@@ -510,18 +674,26 @@
         >
           <div class="grid">
             <div>
+              <label for="peer-code">Their invite</label>
+              <input
+                id="peer-code"
+                class="mono"
+                bind:value={invite.code}
+                placeholder="code@http://branch.lan:8080"
+                required
+              />
+              <p class="muted small">Or a bare join code, with their address beside it.</p>
+            </div>
+            <div>
               <label for="peer-url">Peer address</label>
               <input
                 id="peer-url"
                 class="mono"
                 bind:value={invite.url}
-                placeholder="http://branch.lan:8080"
-                required
+                placeholder={pastedInvite ? 'carried by the invite' : 'http://branch.lan:8080'}
+                disabled={pastedInvite}
+                required={!pastedInvite}
               />
-            </div>
-            <div>
-              <label for="peer-code">Their join code</label>
-              <input id="peer-code" class="mono" bind:value={invite.code} required />
             </div>
           </div>
 
@@ -631,7 +803,8 @@
         <h2>Conflicts</h2>
         <p class="muted small">
           Two members claiming one name. The higher priority keeps it; nothing is stored, so
-          changing a priority decides it the other way at once.
+          changing a priority decides it the other way at once. Equal priorities wait for a
+          choice under Needs a decision.
         </p>
       </div>
 
@@ -645,12 +818,20 @@
               <th>Name</th>
               <th>Kept</th>
               <th>Dropped</th>
+              {#if app.admin}<th></th>{/if}
             </tr>
           </thead>
           <tbody>
-            {#each conflicts as conflict (conflict.kind + conflict.name)}
+            {#each conflicts as conflict (conflict.kind + conflict.name + conflict.loser)}
               <tr>
-                <td class="mono small">{conflict.name}</td>
+                <td class="small">
+                  <span class="mono">{conflict.name}</span>
+                  {#if conflict.decided}
+                    <span class="pill ok">chosen</span>
+                  {:else if conflict.tie}
+                    <span class="pill bad">tie</span>
+                  {/if}
+                </td>
                 <td class="small">
                   <span class="mono">{conflict.kept}</span>
                   <span class="muted">from {conflict.winner}</span>
@@ -659,6 +840,22 @@
                   <span class="mono">{conflict.dropped}</span>
                   <span class="muted">from {conflict.loser}</span>
                 </td>
+                {#if app.admin}
+                  <td>
+                    {#if conflict.decided}
+                      <button
+                        class="small"
+                        disabled={busy}
+                        onclick={() =>
+                          act(`${conflict.name} is a tie again`, () =>
+                            api.undoDecision(conflict.kind, conflict.name),
+                          )}
+                      >
+                        Undo choice
+                      </button>
+                    {/if}
+                  </td>
+                {/if}
               </tr>
             {/each}
           </tbody>
@@ -894,6 +1091,17 @@
     padding: 0.35rem 0.5rem;
     border-radius: 6px;
     background: var(--surface-2, rgb(127 127 127 / 8%));
+  }
+
+  .attention {
+    border-color: var(--bad);
+  }
+
+  .grant {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem 2rem;
+    align-items: flex-start;
   }
 
   .code {

@@ -214,10 +214,12 @@ func (s *Server) createJoinCodeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, mintedJoinCodeResponse{
-		joinCodeResponse: newJoinCodeResponse(*minted),
-		Code:             code,
-	})
+	response := mintedJoinCodeResponse{joinCodeResponse: newJoinCodeResponse(*minted), Code: code}
+	if self, err := s.store.ClusterSelf(r.Context()); err == nil {
+		response.Invite = peer.Invite(code, self.URL)
+	}
+
+	writeJSON(w, http.StatusCreated, response)
 }
 
 func (s *Server) deleteJoinCodeHandler(w http.ResponseWriter, r *http.Request) {
@@ -245,6 +247,10 @@ func (s *Server) createClusterPeerHandler(w http.ResponseWriter, r *http.Request
 	if s.peers == nil {
 		writeError(w, http.StatusServiceUnavailable, errPeeringUnavailable.Error())
 
+		return
+	}
+
+	if !resolveInvite(w, &body) {
 		return
 	}
 
@@ -294,6 +300,30 @@ func (s *Server) createClusterPeerHandler(w http.ResponseWriter, r *http.Request
 		GrantedScope: answer.Scope,
 		PeerVersion:  answer.Version,
 	})
+}
+
+// resolveInvite fills the address and code from an invite, when the request carries one instead.
+func resolveInvite(w http.ResponseWriter, body *peerRequest) bool {
+	if body.Invite == "" {
+		return true
+	}
+
+	if body.URL != "" || body.Code != "" {
+		writeError(w, http.StatusBadRequest, "give an invite, or an address and a code, not both")
+
+		return false
+	}
+
+	parsed, ok := peer.ParseInvite(body.Invite)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "not an invite: expected <join code>@<address>")
+
+		return false
+	}
+
+	body.URL, body.Code = parsed.Address, parsed.Code
+
+	return true
 }
 
 func peerMemberInput(body peerRequest, answer peer.PairResponse, inbound string) store.MemberInput {

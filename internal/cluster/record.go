@@ -88,5 +88,7 @@ func lowerAll(values []string) []string {
 type Contribution struct {
 	Member     string
 	Generation int64
-	Values     []string
+	// Priority is the member's, which only Resolve reads: Merge goes by order alone.
+	Priority int
+	Values   []string
 }
