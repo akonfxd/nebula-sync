@@ -12,6 +12,7 @@ import (
 	"github.com/lovelaze/nebula-sync/internal/config"
 	piholemock "github.com/lovelaze/nebula-sync/internal/mocks/pihole"
 	"github.com/lovelaze/nebula-sync/internal/pihole"
+	"github.com/lovelaze/nebula-sync/internal/pihole/model"
 )
 
 func TestSync_oneReplicaFailsTheRestContinue(t *testing.T) {
@@ -32,6 +33,7 @@ func TestSync_oneReplicaFailsTheRestContinue(t *testing.T) {
 	// The broken replica is dropped from the run, so only the healthy one is
 	// expected to receive the remaining steps.
 	primary.EXPECT().GetConfig(mock.Anything).Once().Return(emptyConfigResponse(), nil)
+	healthy.EXPECT().GetConfigDetails(mock.Anything).Once().Return(&model.ConfigDetails{}, nil)
 	healthy.EXPECT().PatchConfig(mock.Anything, mock.Anything).Once().Return(nil)
 
 	primary.EXPECT().PostRunGravity(mock.Anything).Once().Return(nil)
@@ -104,6 +106,7 @@ func TestSync_replicaAuthFailureIsIsolated(t *testing.T) {
 	healthy.EXPECT().PostTeleporter(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 
 	primary.EXPECT().GetConfig(mock.Anything).Once().Return(emptyConfigResponse(), nil)
+	healthy.EXPECT().GetConfigDetails(mock.Anything).Once().Return(&model.ConfigDetails{}, nil)
 	healthy.EXPECT().PatchConfig(mock.Anything, mock.Anything).Once().Return(nil)
 
 	primary.EXPECT().DeleteSession(mock.Anything).Once().Return(nil)

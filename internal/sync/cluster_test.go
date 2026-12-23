@@ -11,6 +11,7 @@ import (
 
 	piholemock "github.com/lovelaze/nebula-sync/internal/mocks/pihole"
 	"github.com/lovelaze/nebula-sync/internal/pihole"
+	"github.com/lovelaze/nebula-sync/internal/pihole/model"
 )
 
 // fakeCluster stands in for internal/fleet. What matters here is not what it
@@ -56,6 +57,7 @@ func TestTarget_Sync_appliesClusterRecordsBeforeReadingThePrimary(t *testing.T) 
 	primary.EXPECT().GetConfig(mock.Anything).
 		Run(func(_ context.Context) { order = append(order, "config") }).
 		Once().Return(emptyConfigResponse(), nil)
+	replica.EXPECT().GetConfigDetails(mock.Anything).Once().Return(&model.ConfigDetails{}, nil)
 	replica.EXPECT().PatchConfig(mock.Anything, mock.Anything).Once().Return(nil)
 
 	primary.EXPECT().PostRunGravity(mock.Anything).Once().Return(nil)

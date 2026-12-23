@@ -1,6 +1,8 @@
 package sync
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -76,6 +78,7 @@ func Test_target_syncConfigs(t *testing.T) {
 	}
 
 	primary.EXPECT().GetConfig(mock.Anything).Once().Return(configResponse, nil)
+	replica.EXPECT().GetConfigDetails(mock.Anything).Once().Return(&model.ConfigDetails{}, nil)
 	replica.EXPECT().
 		PatchConfig(mock.Anything, createPatchConfigRequest(&configSettings, configResponse)).
 		Once().
@@ -137,6 +140,7 @@ func TestTarget_Sync_full(t *testing.T) {
 	replica.EXPECT().PostTeleporter(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 
 	primary.EXPECT().GetConfig(mock.Anything).Once().Return(emptyConfigResponse(), nil)
+	replica.EXPECT().GetConfigDetails(mock.Anything).Once().Return(&model.ConfigDetails{}, nil)
 	replica.EXPECT().PatchConfig(mock.Anything, mock.Anything).Once().Return(nil)
 
 	primary.EXPECT().PostRunGravity(mock.Anything).Once().Return(nil)
@@ -173,6 +177,7 @@ func TestTarget_Sync_selective(t *testing.T) {
 	replica.EXPECT().PostTeleporter(mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)
 
 	primary.EXPECT().GetConfig(mock.Anything).Once().Return(emptyConfigResponse(), nil)
+	replica.EXPECT().GetConfigDetails(mock.Anything).Once().Return(&model.ConfigDetails{}, nil)
 	replica.EXPECT().PatchConfig(mock.Anything, mock.Anything).Once().Return(nil)
 
 	primary.EXPECT().PostRunGravity(mock.Anything).Once().Return(nil)
@@ -247,7 +252,9 @@ func TestTarget_Sync_perReplicaProfiles(t *testing.T) {
 		DNS: map[string]any{"upstreams": []any{"1.1.1.1"}},
 	}}
 
+	everything.EXPECT().GetConfigDetails(mock.Anything).Once().Return(&model.ConfigDetails{}, nil)
 	everything.EXPECT().PatchConfig(mock.Anything, everythingConfig).Once().Return(nil)
+	dnsOnly.EXPECT().GetConfigDetails(mock.Anything).Once().Return(&model.ConfigDetails{}, nil)
 	dnsOnly.EXPECT().PatchConfig(mock.Anything, dnsOnlyConfig).Once().Return(nil)
 
 	primary.EXPECT().PostRunGravity(mock.Anything).Once().Return(nil)
@@ -320,4 +327,58 @@ func populatedConfigResponse() *model.ConfigResponse {
 		"misc":     map[string]any{"nice": -10.0},
 		"debug":    map[string]any{"database": false},
 	}}
+}
+
+// A replica pinning one key must still get every other key, and must not be sent the pinned one,
+// because FTL refuses the whole patch over it; the next replica is sent the full request.
+func Test_target_syncConfigs_leavesOutWhatEachReplicaPins(t *testing.T) {
+	primary := piholemock.NewClient(t)
+	pinning := piholemock.NewClient(t)
+	free := piholemock.NewClient(t)
+
+	target := target{Primary: primary}
+	configResponse := populatedConfigResponse()
+	primary.EXPECT().GetConfig(mock.Anything).Once().Return(configResponse, nil)
+
+	pinned := &model.ConfigDetails{Config: map[string]any{
+		"dns": map[string]any{"upstreams": map[string]any{"value": []any{}, "flags": map[string]any{"env_var": true}}},
+	}}
+	pinning.EXPECT().GetConfigDetails(mock.Anything).Once().Return(pinned, nil)
+	pinning.EXPECT().String().Return("http://pinning").Maybe()
+	free.EXPECT().GetConfigDetails(mock.Anything).Once().Return(&model.ConfigDetails{}, nil)
+
+	settings := config.ConfigSettings{DNS: config.NewConfigSetting(true, nil, nil)}
+	full := createPatchConfigRequest(&settings, configResponse)
+	require.Contains(t, full.Config.DNS, "upstreams", "the fixture has to carry the key being pinned")
+
+	var sentToPinning, sentToFree *model.PatchConfigRequest
+	pinning.EXPECT().PatchConfig(mock.Anything, mock.Anything).
+		Run(func(_ context.Context, request *model.PatchConfigRequest) { sentToPinning = request }).Return(nil).Once()
+	free.EXPECT().PatchConfig(mock.Anything, mock.Anything).
+		Run(func(_ context.Context, request *model.PatchConfigRequest) { sentToFree = request }).Return(nil).Once()
+
+	profile := selectiveProfile("dns", &settings, nil)
+	require.NoError(t, target.syncConfigs(t.Context(), newRun(planOf(profile, pinning, free))))
+
+	assert.NotContains(t, sentToPinning.Config.DNS, "upstreams")
+	assert.Len(t, sentToPinning.Config.DNS, len(full.Config.DNS)-1, "every other dns key still goes")
+	assert.Equal(t, full, sentToFree, "one replica's pins never reach another")
+}
+
+// A replica that cannot say what it pins is written exactly as before this check existed.
+func Test_target_syncConfigs_writesEverythingWhenTheReplicaCannotSayWhatItPins(t *testing.T) {
+	primary := piholemock.NewClient(t)
+	replica := piholemock.NewClient(t)
+
+	target := target{Primary: primary}
+	configResponse := populatedConfigResponse()
+	primary.EXPECT().GetConfig(mock.Anything).Once().Return(configResponse, nil)
+
+	settings := config.ConfigSettings{DNS: config.NewConfigSetting(true, nil, nil)}
+	replica.EXPECT().GetConfigDetails(mock.Anything).Once().Return(nil, errors.New("404 not found"))
+	replica.EXPECT().String().Return("http://replica").Maybe()
+	replica.EXPECT().PatchConfig(mock.Anything, createPatchConfigRequest(&settings, configResponse)).Once().Return(nil)
+
+	profile := selectiveProfile("dns", &settings, nil)
+	require.NoError(t, target.syncConfigs(t.Context(), newRun(planOf(profile, replica))))
 }

@@ -169,7 +169,7 @@ func (target *target) syncConfigs(ctx context.Context, currentRun *run) error {
 	}
 
 	currentRun.forEachReplica("config", func(replica pihole.Client, settings *Settings) error {
-		configRequest := createPatchConfigRequest(settings.Config, configResponse)
+		configRequest := withoutReplicaPins(ctx, replica, createPatchConfigRequest(settings.Config, configResponse))
 
 		return retry.Fixed(ctx, func() error {
 			return replica.PatchConfig(ctx, configRequest)
@@ -177,6 +177,30 @@ func (target *target) syncConfigs(ctx context.Context, currentRun *run) error {
 	})
 
 	return nil
+}
+
+// withoutReplicaPins drops the keys a replica pins to its environment, because FTL refuses the whole
+// patch over one of them; a replica that cannot say which keys it pins gets the request unchanged.
+func withoutReplicaPins(
+	ctx context.Context,
+	replica pihole.Client,
+	request *model.PatchConfigRequest,
+) *model.PatchConfigRequest {
+	details, err := replica.GetConfigDetails(ctx)
+	if err != nil {
+		log.Warn().Err(err).Str("target", replica.String()).
+			Msg("Could not read which keys the replica pins to its environment, writing them all")
+
+		return request
+	}
+
+	kept, pinned := request.WithoutPinned(details)
+	if len(pinned) > 0 {
+		log.Warn().Strs("keys", pinned).Str("target", replica.String()).
+			Msg("Not writing keys the replica pins to its environment")
+	}
+
+	return kept
 }
 
 func (target *target) runGravity(ctx context.Context, currentRun *run) error {
