@@ -116,13 +116,14 @@ func (client *client) PostAuth(ctx context.Context) error {
 
 func (client *client) DeleteSession(ctx context.Context) error {
 	client.logger.Debug().Msg("Delete session")
-	if err := client.auth.verify(); err != nil {
-		return client.wrapError(err, nil)
-	}
-
+	// Checked before verify: a client that never authenticated has nothing to log out, not a bad session.
 	if client.auth.sid == "" {
 		log.Debug().Msg("Trying to delete empty session")
 		return nil
+	}
+
+	if err := client.auth.verify(); err != nil {
+		return client.wrapError(err, nil)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, client.APIPath("auth"), nil)

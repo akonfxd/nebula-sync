@@ -2,6 +2,7 @@ package pihole
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -158,4 +159,23 @@ func TestNewClient_toleratesAnUnconfiguredInstance(t *testing.T) {
 	assert.Empty(t, client.String())
 	assert.Empty(t, client.APIPath("config"))
 	assert.Error(t, client.PostAuth(context.Background()))
+}
+
+// A failed sync still runs its cleanup, so DeleteSession is reached on clients
+// that never got a session, and that is a no-op rather than a bad session.
+func TestClient_DeleteSession_neverAuthenticated(t *testing.T) {
+	transport := &recordingTransport{}
+	client := NewClient(model.NewPiHole("http://127.0.0.1:1", apiPassword), &http.Client{Transport: transport})
+
+	require.NoError(t, client.DeleteSession(context.Background()))
+	assert.False(t, transport.called, "logging out a client that never authenticated must not reach the network")
+}
+
+type recordingTransport struct {
+	called bool
+}
+
+func (transport *recordingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	transport.called = true
+	return nil, errors.New("no request expected")
 }
